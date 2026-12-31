@@ -78,6 +78,20 @@ public class CalibrationRequestTests
     }
 
     [Fact]
+    public void Finish_ScriptDidNotResume_DoesNotReportSaved()
+    {
+        var request = new CalibrationRequest();
+        Assert.True(request.TryBegin([Fan("Fan", "/rpm/0")], "Fan", out _, out _));
+        Assert.True(request.TryTake(out var alias));
+
+        request.Finish(false, alias, "Calibration saved, but the script did not resume. syntax error");
+
+        Assert.False(request.Status().Running);
+        Assert.Equal("Calibration saved, but the script did not resume. syntax error", request.Status().Message);
+        Assert.NotEqual("Calibration saved.", request.Status().Message);
+    }
+
+    [Fact]
     public void TryBegin_WhileReloadBusy_Is409()
     {
         var request = new CalibrationRequest();

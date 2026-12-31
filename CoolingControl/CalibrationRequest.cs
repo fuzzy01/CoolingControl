@@ -68,12 +68,19 @@ public sealed class CalibrationRequest
 
     public void Finish(bool saved, string alias)
     {
+        Finish(saved, alias, null);
+    }
+
+    public void Finish(bool saved, string alias, string? message)
+    {
         lock (_gate)
         {
             _pending = null;
             _running = false;
             _alias = alias;
-            _message = saved ? "Calibration saved." : "Calibration failed.";
+            _message = !string.IsNullOrEmpty(message)
+                ? message
+                : saved ? "Calibration saved." : "Calibration failed.";
         }
     }
 

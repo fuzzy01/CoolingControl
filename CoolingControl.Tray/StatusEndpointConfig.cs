@@ -7,6 +7,7 @@ namespace CoolingControl.Tray;
 internal readonly record struct StatusEndpoint(int Port, bool Enabled)
 {
     public string BaseUrl => $"http://localhost:{Port}/";
+    public string ScriptUrl => BaseUrl + "script";
 }
 
 internal static class StatusEndpointConfig

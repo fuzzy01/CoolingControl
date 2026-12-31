@@ -478,9 +478,9 @@ public partial class StatusServer
         </head>
         <body>
             <div class="container">
-                <p><a href="/">Status</a></p>
+                <p><a href="/">Status</a> · <a href="/script">Control script</a></p>
                 <h1>Hardware config</h1>
-                <p class="note">Changes are saved immediately. Choose Reload config before a saved change is read or driven. Add, edit, delete, and reorder are unavailable while a reload or calibration is running. Restart service on the tray menu also loads the file.</p>
+                <p class="note">Changes are saved immediately. Choose Reload config before a saved change is read or driven. Reload succeeds only after the saved script is running. If the script fails to load, this page shows the failure and the previous script keeps running. Add, edit, delete, and reorder are unavailable while a reload or calibration is running. Restart service on the tray menu also loads the file.</p>
                 <button id="reload-config" type="button">Reload config</button>
                 <div id="message" class="message"></div>
                 <div class="card">

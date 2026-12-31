@@ -4,7 +4,6 @@ using Microsoft.Extensions.Hosting;
 using Serilog;
 using Microsoft.Win32;
 using System.Collections.Concurrent;
-using CoolingControl.Platform;
 
 /// <summary>
 /// A daemon that monitors hardware sensors and applies control settings
@@ -14,13 +13,13 @@ using CoolingControl.Platform;
 public class CoolingControlDaemon : BackgroundService
 {
     private readonly ConfigHelper _config;
-    private IMonitoringPlatform _monitor;
-    private ControlScript _script;
+    private readonly ControlSession _session;
     private readonly CSVLogger _CSVLogger;
     private readonly HardwareCatalog _hardwareCatalog;
     private readonly IStatusSnapshot _statusSnapshot;
     private readonly CalibrationRequest _calibration;
     private readonly ConfigReload _reload;
+    private readonly LoadedScriptState _loadedScript;
     private int _intervalMs;
     private readonly BlockingCollection<PowerEvent> _messageQueue;
     private readonly IHostApplicationLifetime _hostApplicationLifetime;
@@ -31,14 +30,16 @@ public class CoolingControlDaemon : BackgroundService
         IStatusSnapshot statusSnapshot,
         CalibrationRequest calibration,
         ConfigReload reload,
+        LoadedScriptState loadedScript,
         IHostApplicationLifetime hostApplicationLifetime)
     {
         _config = config;
         _hardwareCatalog = hardwareCatalog;
         _calibration = calibration;
         _reload = reload;
-        _monitor = new DefaultMonitorPlatform(_config, PlatformAdapterFactory.Create(_config));
-        _script = new ControlScript(_config);
+        _loadedScript = loadedScript;
+        _session = new ControlSession(_config);
+        _loadedScript.MarkLoaded(_session.Script.LoadedHash);
         _CSVLogger = new CSVLogger(_config);
         _statusSnapshot = statusSnapshot;
         _intervalMs = _config.Config.UpdateIntervalMs;
@@ -89,7 +90,7 @@ public class CoolingControlDaemon : BackgroundService
     {
         try
         {
-            _script.OnStart();
+            _session.Script.OnStart();
             bool isSuspended = false;
             var recentErrors = new Queue<DateTime>();
             var activeAlerts = new Dictionary<string, string>();
@@ -163,13 +164,18 @@ public class CoolingControlDaemon : BackgroundService
                         {
                             RunReload();
                         }
+                        else if (_session.Monitor == null && !_session.TryRestoreMonitor())
+                        {
+                            Log.Error("Control monitor is unavailable");
+                        }
                         else
                         {
+                            var monitor = _session.Monitor!;
                             if (_hardwareCatalog.IsRefreshRequested)
                             {
                                 try
                                 {
-                                    _hardwareCatalog.Publish(_monitor.GetHardwareCatalog());
+                                    _hardwareCatalog.Publish(monitor.GetHardwareCatalog());
                                 }
                                 catch (Exception ex)
                                 {
@@ -179,12 +185,12 @@ public class CoolingControlDaemon : BackgroundService
                             }
 
                             // Get sensor data
-                            var sensorData = _monitor.GetSensorValues();
+                            var sensorData = monitor.GetSensorValues();
                             lastSensors = new Dictionary<string, float?>(sensorData);
 
                             // Execute script to get control settings
-                            _script.SetActiveProfile(_config.GetActiveProfile());
-                            var settings = _script.CalculateControls(sensorData);
+                            _session.Script.SetActiveProfile(_config.GetActiveProfile());
+                            var settings = _session.Script.CalculateControls(sensorData);
 
                             if (_config.Config.EnableCSVLogging)
                             {
@@ -193,13 +199,13 @@ public class CoolingControlDaemon : BackgroundService
                             }
 
                             // Apply control settings
-                            var res = _monitor.SetControls(settings);
+                            var res = monitor.SetControls(settings);
 
                             var alertMessages = PublishAlerts(sensorData, PruneErrors(), activeAlerts);
                             if (_config.Config.StatusServerEnabled)
                             {
                                 // Update status snapshot for HTTP server
-                                var controlRpmData = _monitor.GetControlRPMValues();
+                                var controlRpmData = monitor.GetControlRPMValues();
                                 _statusSnapshot.Update(sensorData, settings, controlRpmData, DateTime.UtcNow, alertMessages);
                             }
                         }
@@ -217,17 +223,17 @@ public class CoolingControlDaemon : BackgroundService
                         switch (powerEvent.Mode)
                         {
                             case PowerModes.Suspend:
-                                _script.OnSuspend();
-                                _monitor.Suspend();
+                                _session.Script.OnSuspend();
+                                _session.Monitor?.Suspend();
                                 isSuspended = true;
                                 break;
                             case PowerModes.Resume:
-                                _monitor.Resume();
-                                _script.OnResume();
+                                _session.Monitor?.Resume();
+                                _session.Script.OnResume();
                                 isSuspended = false;
                                 break;
                             case PowerModes.StatusChange:
-                                _script.OnPowerSourceChanged(powerEvent.IsAcPowered!.Value);
+                                _session.Script.OnPowerSourceChanged(powerEvent.IsAcPowered!.Value);
                                 break;
                         }
                     }
@@ -251,7 +257,7 @@ public class CoolingControlDaemon : BackgroundService
         {
             try
             {
-                _script.OnStop();
+                _session.Script.OnStop();
             }
             catch (Exception ex)
             {
@@ -261,7 +267,7 @@ public class CoolingControlDaemon : BackgroundService
             try
             {
                 // Set controls to default values on exit
-                _monitor.ReleaseControls();
+                _session.Monitor?.ReleaseControls();
             }
             catch (Exception ex)
             {
@@ -270,7 +276,7 @@ public class CoolingControlDaemon : BackgroundService
 
             try
             {
-                _monitor.Dispose();
+                _session.Monitor?.Dispose();
             }
             catch (Exception ex)
             {
@@ -279,7 +285,7 @@ public class CoolingControlDaemon : BackgroundService
 
             try
             {
-                _script.Dispose();
+                _session.Script.Dispose();
             }
             catch (Exception ex)
             {
@@ -303,15 +309,30 @@ public class CoolingControlDaemon : BackgroundService
 
     private void RunCalibration(string alias, CancellationToken cancellationToken)
     {
-        RestartControl(
-            () => new ControlCalibration(_config, alias, _hostApplicationLifetime).Run(cancellationToken),
-            saved => _calibration.Finish(saved, alias),
-            "Calibration failed");
+        var result = _session.ResumeAfterCalibration(
+            () => new ControlCalibration(_config, alias, _hostApplicationLifetime).Run(cancellationToken));
+        RecordLoad(result);
+        _calibration.Finish(result.Succeeded, alias, result.Succeeded ? null : result.Message);
+        if (!result.Succeeded)
+            Log.Error("Calibration resume failed: {Message}", result.Message);
     }
 
     private void RunReload()
     {
-        RestartControl(ReloadAppliedConfig, _reload.Finish, "Config reload failed");
+        var result = _reload.Kind == ReloadKind.Script
+            ? _session.ReloadScript()
+            : _session.ReloadConfig(ReloadAppliedConfig);
+        RecordLoad(result);
+        _reload.Finish(result.Succeeded, result.Succeeded ? null : result.Message);
+        if (!result.Succeeded)
+            Log.Error("Reload failed: {Message}", result.Message);
+    }
+
+    private void RecordLoad(RestartResult result)
+    {
+        _loadedScript.MarkLoaded(_session.Script.LoadedHash);
+        if (!result.Succeeded)
+            _loadedScript.MarkFailed(result.Message);
     }
 
     private bool ReloadAppliedConfig()
@@ -331,76 +352,6 @@ public class CoolingControlDaemon : BackgroundService
             .WriteTo.Console()
             .WriteTo.File("logs/cooling_control.log", rollingInterval: RollingInterval.Day)
             .CreateLogger();
-    }
-
-    private void RestartControl(Func<bool> work, Action<bool> finish, string failureLog)
-    {
-        var saved = false;
-        try
-        {
-            try
-            {
-                _script.OnStop();
-            }
-            catch (Exception ex)
-            {
-                Log.Error(ex, "Error in Lua on_stop");
-            }
-
-            try
-            {
-                _monitor.ReleaseControls();
-            }
-            catch (Exception ex)
-            {
-                Log.Error(ex, "Error releasing controls");
-            }
-
-            try
-            {
-                _monitor.Dispose();
-            }
-            catch (Exception ex)
-            {
-                Log.Error(ex, "Error disposing monitor");
-            }
-
-            saved = work();
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "{Failure}", failureLog);
-            saved = false;
-        }
-        finally
-        {
-            Exception? resumeError = null;
-            try
-            {
-                _monitor = new DefaultMonitorPlatform(_config, PlatformAdapterFactory.Create(_config));
-                var script = new ControlScript(_config);
-                try
-                {
-                    _script.Dispose();
-                }
-                catch (Exception ex)
-                {
-                    Log.Error(ex, "Error disposing script");
-                }
-
-                _script = script;
-                _script.OnStart();
-            }
-            catch (Exception ex)
-            {
-                Log.Error(ex, "Failed to resume control");
-                resumeError = ex;
-            }
-
-            finish(saved);
-            if (resumeError != null)
-                throw resumeError;
-        }
     }
 
     private readonly record struct PowerEvent(PowerModes Mode, bool? IsAcPowered = null);
