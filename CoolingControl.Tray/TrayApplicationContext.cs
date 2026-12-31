@@ -217,6 +217,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
         if (menu.Items.Count > 0)
             menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem("Open dashboard", null, (_, _) => OpenDashboard()));
+        if (_endpoint.Enabled)
+            menu.Items.Add(new ToolStripMenuItem("Edit control script", null, (_, _) => OpenScriptEditor()));
+        else
+            menu.Items.Add(new ToolStripMenuItem("Edit control script") { Enabled = false });
         AppendRestartItem(menu);
         AppendUpdateItem(menu);
         menu.Items.Add(new ToolStripMenuItem("Exit", null, (_, _) => ExitTray()));
@@ -344,6 +348,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private void OpenDashboard()
     {
         Process.Start(new ProcessStartInfo(_endpoint.BaseUrl) { UseShellExecute = true });
+    }
+
+    private void OpenScriptEditor()
+    {
+        Process.Start(new ProcessStartInfo(_endpoint.ScriptUrl) { UseShellExecute = true });
     }
 
     private void ExitTray()

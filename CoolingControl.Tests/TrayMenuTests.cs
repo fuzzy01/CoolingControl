@@ -240,6 +240,18 @@ public class TrayMenuTests : IDisposable
         Assert.Equal(StatusEndpointConfig.DefaultPort, endpoint.Port);
         Assert.True(endpoint.Enabled);
         Assert.Equal("http://localhost:19999/", endpoint.BaseUrl);
+        Assert.Equal("http://localhost:19999/script", endpoint.ScriptUrl);
+    }
+
+    [Fact]
+    public void Read_ExplicitPort_BuildsTheScriptEditorUrl()
+    {
+        var path = Path.Combine(_tempDir, "config.json");
+        File.WriteAllText(path, """{ "StatusServerPort": 20000 }""");
+
+        var endpoint = StatusEndpointConfig.Read(path);
+
+        Assert.Equal("http://localhost:20000/script", endpoint.ScriptUrl);
     }
 
     [Fact]

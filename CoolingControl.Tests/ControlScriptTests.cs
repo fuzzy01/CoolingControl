@@ -403,6 +403,72 @@ public class ControlScriptTests : IDisposable
     }
 
     [Fact]
+    public void Validator_InvalidLua_UsesTheSameFailureAsControlScript()
+    {
+        const string source = "function calculate_controls(";
+        File.WriteAllText(_scriptPath, source);
+        var config = CreateConfig();
+
+        var constructor = Assert.Throws<InvalidOperationException>(() => new ControlScript(config));
+        var validation = ScriptValidator.Validate(config, source);
+
+        Assert.False(validation.Ok);
+        Assert.Contains("Failed to load Lua script", constructor.Message);
+        Assert.Contains("Failed to load Lua script", validation.Message);
+        var line = ScriptError.TryParseLine(constructor.Message);
+        if (line != null)
+            Assert.Equal(line, validation.Line);
+    }
+
+    [Fact]
+    public void Validator_MissingCalculateControls_UsesTheSameFailureAsControlScript()
+    {
+        const string source = "function on_start() end";
+        File.WriteAllText(_scriptPath, source);
+        var config = CreateConfig();
+
+        var constructor = Assert.Throws<InvalidOperationException>(() => new ControlScript(config));
+        var validation = ScriptValidator.Validate(config, source);
+
+        Assert.False(validation.Ok);
+        Assert.Contains("must define a 'calculate_controls' function", constructor.Message);
+        Assert.Contains("must define a 'calculate_controls' function", validation.Message);
+    }
+
+    [Fact]
+    [Trait("Directory", "Current")]
+    public void Validator_RequireCoolingFunctions_LoadsFromTheCurrentDirectory()
+    {
+        // Program.cs sets the current directory to the executable directory.
+        // require("config/cooling_functions") resolves from that current directory.
+        var configDir = Path.Combine(_tempDir, "config");
+        Directory.CreateDirectory(configDir);
+        File.WriteAllText(Path.Combine(configDir, "cooling_functions.lua"), "local M = {}\nreturn M\n");
+        const string source =
+            """
+            local cf = require("config/cooling_functions")
+            function calculate_controls(sensors)
+                return { { alias = "Fan", value = 1 } }
+            end
+            """;
+        File.WriteAllText(_scriptPath, source);
+        var config = CreateConfig();
+        var previous = Directory.GetCurrentDirectory();
+        Directory.SetCurrentDirectory(_tempDir);
+        try
+        {
+            var validation = ScriptValidator.Validate(config, source);
+            Assert.True(validation.Ok, validation.Message);
+            using var script = new ControlScript(config);
+            Assert.Equal(1f, script.CalculateControls([])["Fan"]);
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(previous);
+        }
+    }
+
+    [Fact]
     public void CalculateControls_NonTableResult_Throws()
     {
         using var script = CreateScript(

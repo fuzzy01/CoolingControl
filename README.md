@@ -9,6 +9,7 @@
   - [Building the Application](#building-the-application)
 - [First setup after installation](#first-setup-after-installation)
   - [Hardware config page](#hardware-config-page)
+  - [Script editor page](#script-editor-page)
   - [Command line](#command-line)
   - [Calibrate and edit the script](#calibrate-and-edit-the-script)
 - [Usage](#usage)
@@ -54,7 +55,7 @@ If you have an AIO cooler, it is preferred using the coolant temperature sensor 
 - **Service Management**: Runs as a Windows service or in console mode.
 - **Lifecycle events**: Service startup/shutdown and power events (suspend/resume) trigger Lua callbacks so the script can be notified and manage state.
 - **Resource Cleanup**: Proper releasing of hardware resources to BIOS control on service stop.
-- **Installer**: Inno Setup based installer preserves user-modified `config.json` and `cooling_control.lua`. Sample scripts and `config_sample.json` are replaced on upgrade.
+- **Installer**: Inno Setup based installer preserves user-modified `config.json` and `cooling_control.lua`. Sample scripts and `config_sample.json` are replaced on upgrade. Uninstall leaves `cooling_control.lua` and its backup, for example `cooling_control.lua.bak`.
 
 ## Installation
 
@@ -90,7 +91,7 @@ If you have an AIO cooler, it is preferred using the coolant temperature sensor 
 
 ## First setup after installation
 
-The installer creates a bare-bones `config.json` and `cooling_control.lua` in the config directory. Choose the sensors and controls in one of two ways, then calibrate the fans and edit the Lua script.
+The installer creates a bare-bones `config.json` and `cooling_control.lua` in the config directory. Choose the sensors and controls in one of two ways, then calibrate the fans and edit the Lua script. The script editor page can open, check, save, and reload that script while the service is running.
 
 - **Hardware config page.** The CoolingControl service must be running.
 - **Command line.** Stop the service first.
@@ -103,7 +104,16 @@ Both write the same `config.json`. On the hardware config page, choose **Reload 
 2. Open `http://localhost:19999/config`. The status page at `http://localhost:19999` links here as **Hardware config**.
 3. Add a sensor or control by picking a channel. Edit, delete, or reorder the rows already saved in `config.json`. Those actions wait while a reload or calibration is running. A rejected write shows the server's reason.
 
-The page does not edit calibration points or `ThermalMinControl`. **Calibrate** on a control, or **Calibrate all**, runs the fan sweep in the service. Control pauses until the sweep finishes, and the page stays open. A control needs an RPM sensor. **Reload config** rereads `config.json` and the control script without stopping the service. Control pauses while they load, and the page stays open. What the columns show is described in [Monitoring Status (HTTP Dashboard)](#monitoring-status-http-dashboard). Continue with [Calibrate and edit the script](#calibrate-and-edit-the-script) when you want the command-line sweep instead. **Restart service** on the tray menu also loads entries saved by the page.
+The page does not edit calibration points or `ThermalMinControl`. **Calibrate** on a control, or **Calibrate all**, runs the fan sweep in the service. Control pauses until the sweep finishes, and the page stays open. A control needs an RPM sensor. **Reload config** rereads `config.json` and the control script without stopping the service. Control pauses while they load, and the page stays open. Fans are handed back to the hardware until the new script sets them again. The page reports success only after the new script is running. If the script fails to load, the page shows that failure and the previous script keeps running. What the columns show is described in [Monitoring Status (HTTP Dashboard)](#monitoring-status-http-dashboard). Continue with [Calibrate and edit the script](#calibrate-and-edit-the-script) when you want the command-line sweep instead. **Restart service** on the tray menu also loads entries saved by the page. The hardware config page links to the script editor as **Control script**.
+
+### Script editor page
+
+1. Start the service if it is stopped: `sc.exe start CoolingControl`. The status server must be enabled.
+2. Open `http://localhost:19999/script`. The status page, the hardware config page, and **Edit control script** on the tray menu open this page. The page and its API accept requests only from the same machine.
+3. The page loads the file named by `ScriptPath`. **Validate** checks that the text loads and that `calculate_controls` exists, without writing the file. **Save** validates again, keeps one backup beside the script, for example `cooling_control.lua.bak`, and replaces the file. The service keeps the previously loaded script until **Reload** succeeds. **Save and reload** does both. **Revert** restores unsaved text from the file, or restores the backup when the editor already matches the file. Revert does not reload.
+4. The page shows whether the running service has loaded the saved file. If a reload fails, the saved text stays on disk, the page says the service did not load it, and the previous script keeps running. **Revert** then restores the backup. A script reload keeps the last fan duties until the new script loads.
+
+Save refuses `cooling_functions.lua` and the sample scripts, because an upgrade replaces those files. Copy a sample to `cooling_control.lua` and point `ScriptPath` at that file before you save. A `ScriptPath` outside the application directory can be edited when that file already exists and the service can write it. When the status server is disabled, this page is not available. Edit the file and use **Restart service**.
 
 ### Command line
 
@@ -223,8 +233,8 @@ Stop the service first: `sc.exe stop CoolingControl`.
 Do this after the sensors and controls are saved. The hardware config page can run the sweep while the service is running. From the command line, stop the service first: `sc.exe stop CoolingControl`.
 
 1. **Calibrate fans and pumps.** Run `CoolingControl.exe calibrate all` to generate calibration data for all fans and pumps. This updates `config.json` with the calibration data. To calibrate one control, pass its alias, as described in [Calibrating Fans and Pumps](#calibrating-fans-and-pumps).
-2. **Edit `cooling_control.lua`.** Customize the Lua script for your control logic. You can use the provided examples (`cooling_control_aio_sample.lua`, `cooling_control_aio_with_sensor_sample.lua`, `cooling_control_aircooling_sample.lua`, `cooling_control_gpu_sample.lua`, `cooling_control_profiles_sample.lua`, `cooling_control_cfg_access_sample.lua`) or create your own. The script runs every `UpdateIntervalMs`, and `calculate_controls` sets the fan and pump speeds from the sensors defined in `config.json`. A control value can be an RPM or a percentage. The included Lua library supplies common algorithms such as exponential moving average, hysteresis, and a linear curve. Ramp up, ramp down, min start, and min stop are applied by the application, so the script does not handle them. Controls with `BeatDetune` set are locked to one RPM when they are already within `BeatDetuneMatchWindowRpm`, and spread apart when the gap is wider, after the script returns. See [Beat detune](#beat-detune).
-3. **Start the service:** `sc.exe start CoolingControl`.
+2. **Edit `cooling_control.lua`.** Customize the Lua script for your control logic. You can use the provided examples (`cooling_control_aio_sample.lua`, `cooling_control_aio_with_sensor_sample.lua`, `cooling_control_aircooling_sample.lua`, `cooling_control_gpu_sample.lua`, `cooling_control_profiles_sample.lua`, `cooling_control_cfg_access_sample.lua`) or create your own. While the service is running, the [script editor page](#script-editor-page) can open, check, save, and reload the file named by `ScriptPath`. The script runs every `UpdateIntervalMs`, and `calculate_controls` sets the fan and pump speeds from the sensors defined in `config.json`. A control value can be an RPM or a percentage. The included Lua library supplies common algorithms such as exponential moving average, hysteresis, and a linear curve. Ramp up, ramp down, min start, and min stop are applied by the application, so the script does not handle them. Controls with `BeatDetune` set are locked to one RPM when they are already within `BeatDetuneMatchWindowRpm`, and spread apart when the gap is wider, after the script returns. See [Beat detune](#beat-detune).
+3. **Start the service:** `sc.exe start CoolingControl`. After a save, choose **Reload** on the script editor page, **Reload config** on the hardware config page, or **Restart service** on the tray menu before the service runs the new script.
 
 **Example for AIO without coolant temperature sensor**:
 
@@ -385,7 +395,8 @@ end
   - **Profile**: When `Profiles` is non-empty, one button per name. The active name is highlighted. Choosing a button switches the profile on the next control tick.
 - The dashboard auto-refreshes every second
 - JSON API available at: `http://localhost:19999/api/status` (includes `activeProfile`, `profiles`, `alerts`, and `alertMax`)
-- The status page links to the hardware config page as **Hardware config**. The page itself is `http://localhost:19999/config`. It lists the sensors and controls saved in `config.json`. The Channel column uses the same `hardware / name (type)` text as the add list, and the RPM sensor column uses the fan name from that list. You can edit parameters other than calibration and `ThermalMinControl`, delete an entry, add one by picking a channel, or move a row up or down. **Calibrate** and **Calibrate all** run the fan sweep in the service. Control pauses until it finishes, and the page stays open. The Calibration column shows `none` or the number of saved points. The catalog is read once when the page opens, and again only if that read was empty and you add or edit a control. Add, edit, delete, and reorder are accepted only from the same machine. They wait while a reload or calibration is running. A rejected write shows the server's reason. **Reload config** rereads `config.json` and the control script without stopping the service. Control pauses while they load. **Restart service** on the tray menu also loads the file. `list-sensors` still prints the discovery log when the service is stopped.
+- The status page links to the hardware config page as **Hardware config** and to the script editor as **Control script**. The hardware page is `http://localhost:19999/config`. It lists the sensors and controls saved in `config.json`. The Channel column uses the same `hardware / name (type)` text as the add list, and the RPM sensor column uses the fan name from that list. You can edit parameters other than calibration and `ThermalMinControl`, delete an entry, add one by picking a channel, or move a row up or down. **Calibrate** and **Calibrate all** run the fan sweep in the service. Control pauses until it finishes, and the page stays open. The Calibration column shows `none` or the number of saved points. The catalog is read once when the page opens, and again only if that read was empty and you add or edit a control. Add, edit, delete, and reorder are accepted only from the same machine. They wait while a reload or calibration is running. A rejected write shows the server's reason. **Reload config** rereads `config.json` and the control script without stopping the service. Control pauses while they load, and fans are handed back to the hardware first. The page reports success only after the new script is running. If the script fails to load, the page shows that failure and the previous script keeps running. **Restart service** on the tray menu also loads the file. `list-sensors` still prints the discovery log when the service is stopped.
+- The script editor is `http://localhost:19999/script`. It reads and writes the file named by `ScriptPath`. The page, including the script text, is available only from the same machine. **Save** does not load the script. **Reload** loads the saved file and keeps the last fan duties until the new script is running. A failed script load leaves the previous script running and leaves the saved text on disk. See [Script editor page](#script-editor-page).
 - Switch profile with `POST http://localhost:19999/api/profile` and body `{ "name": "silent" }`. The request is accepted only from the same machine; other devices receive 403 even when `StatusServerBindAddress` is `"+"`. An unknown name receives 400. A successful change is saved to `config.json`.
 - Prometheus metrics available at: `http://localhost:19999/metrics` — exposes `sensor_value{name="..."}` and `control_output{name="..."}` gauges for Grafana integration
 - To allow access from other devices on the network, set `"StatusServerBindAddress": "+"` in `config.json`
@@ -393,11 +404,11 @@ end
 
 ### Tray
 
-`CoolingControlTray.exe` runs in the logged-on user's notification area. It is a separate program from the Windows service. The menu lists active alerts, the configured sensor values, the control outputs, and the active profile when `Profiles` is set. A new alert is also shown as a Windows toast titled CoolingControl. The menu also shows uptime and how long ago the service last updated. Choosing a profile calls `POST /api/profile`. **Open dashboard** and a double-click open `http://localhost:19999/` when the port is the default. **Restart service** stops the Windows service and starts it again, which rereads the config and the control script. It asks for administrator approval. **Exit** closes the tray and leaves the service running.
+`CoolingControlTray.exe` runs in the logged-on user's notification area. It is a separate program from the Windows service. The menu lists active alerts, the configured sensor values, the control outputs, and the active profile when `Profiles` is set. A new alert is also shown as a Windows toast titled CoolingControl. The menu also shows uptime and how long ago the service last updated. Choosing a profile calls `POST /api/profile`. **Open dashboard** and a double-click open `http://localhost:19999/` when the port is the default. **Edit control script** opens `http://localhost:19999/script` on that same address. **Restart service** stops the Windows service and starts it again, which rereads the config and the control script. It asks for administrator approval. **Exit** closes the tray and leaves the service running.
 
 The tray checks GitHub for a newer release and shows a toast when one is available. **Update to …** downloads and installs that release, keeps the existing config and script, asks for administrator approval, and restarts the service and the tray.
 
-The installer can add a login shortcut for every user. Uncheck "Start CoolingControl tray at login" to skip that. The port comes from `StatusServerPort` in `config\config.json` next to the exe. When the status server is disabled, the icon stays and the menu says so.
+The installer can add a login shortcut for every user. Uncheck "Start CoolingControl tray at login" to skip that. The port comes from `StatusServerPort` in `config\config.json` next to the exe. When the status server is disabled, the icon stays, the menu says so, and **Edit control script** stays disabled. The script editor page is not available until the status server is enabled.
 
 ### Listing Sensors
 
@@ -563,7 +574,7 @@ The constructor opens one serial port for each distinct COM port named by a `DS1
 
 ### config.json
 
-`config.json` is in the application config directory, for example `C:\Program Files\CoolingControl\config`. It defines aliases, hardware identifiers, calibration data, log level, and update intervals. The installer keeps an existing `config.json` and `cooling_control.lua`. Sample scripts and `config_sample.json` are replaced on upgrade.
+`config.json` is in the application config directory, for example `C:\Program Files\CoolingControl\config`. It defines aliases, hardware identifiers, calibration data, log level, and update intervals. The installer keeps an existing `config.json` and `cooling_control.lua`. Sample scripts and `config_sample.json` are replaced on upgrade. A save from the script editor keeps one backup beside the script, named from that file, for example `cooling_control.lua.bak`. Uninstall leaves that backup in place, the same way it leaves `cooling_control.lua`.
 
 ## License
 

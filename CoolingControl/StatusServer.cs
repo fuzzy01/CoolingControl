@@ -24,6 +24,7 @@ public partial class StatusServer : IHostedService, IDisposable
     private readonly IStatusSnapshot _statusSnapshot;
     private readonly CalibrationRequest _calibration;
     private readonly ConfigReload _reload;
+    private readonly ScriptEditor _scriptEditor;
     private HttpListener? _httpListener;
     private Task? _listenerTask;
     private CancellationTokenSource? _cts;
@@ -34,13 +35,15 @@ public partial class StatusServer : IHostedService, IDisposable
         HardwareCatalog hardwareCatalog,
         IStatusSnapshot statusSnapshot,
         CalibrationRequest calibration,
-        ConfigReload reload)
+        ConfigReload reload,
+        LoadedScriptState loadedScript)
     {
         _config = config;
         _hardwareCatalog = hardwareCatalog;
         _statusSnapshot = statusSnapshot;
         _calibration = calibration;
         _reload = reload;
+        _scriptEditor = new ScriptEditor(config, loadedScript, reload, calibration);
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -147,6 +150,26 @@ public partial class StatusServer : IHostedService, IDisposable
             else if (path == "/api/reload")
             {
                 HandleReload(context);
+            }
+            else if (path == "/api/script/reload")
+            {
+                HandleScriptReload(context);
+            }
+            else if (path == "/api/script/validate")
+            {
+                HandleScriptValidate(context);
+            }
+            else if (path == "/api/script/revert")
+            {
+                HandleScriptRevert(context);
+            }
+            else if (path == "/api/script")
+            {
+                HandleApiScript(context);
+            }
+            else if (path == "/script")
+            {
+                HandleScriptPage(context);
             }
             else if (path == "/config")
             {
@@ -356,7 +379,8 @@ public partial class StatusServer : IHostedService, IDisposable
         .alerts { background: #fff4f4; color: #9b1c1c; border: 1px solid #f3c1c1; border-radius: 6px; padding: 12px 14px; margin-bottom: 20px; font-weight: 600; white-space: pre-line; }
         .profile-bar { display: flex; flex-wrap: nowrap; gap: 8px; align-items: center; padding: 16px 30px 0; }
         .profile-buttons { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; min-width: 0; }
-        .profile-bar a { margin-left: auto; flex: 0 0 auto; color: #667eea; font-family: inherit; font-size: 13px; font-weight: 600; text-decoration: none; white-space: nowrap; }
+        .profile-bar a { flex: 0 0 auto; color: #667eea; font-family: inherit; font-size: 13px; font-weight: 600; text-decoration: none; white-space: nowrap; }
+        .profile-links { margin-left: auto; display: flex; gap: 12px; flex: 0 0 auto; }
         .profile-btn { border: 1px solid #c5cdf5; background: white; color: #333; border-radius: 4px; padding: 4px 10px; font-family: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
         .profile-btn.profile-active { background: #667eea; color: white; border-color: #667eea; }
         @media (max-width: 768px) { .charts-grid { grid-template-columns: 1fr; } .chart-container { height: 200px; } }
@@ -370,7 +394,10 @@ public partial class StatusServer : IHostedService, IDisposable
         </div>
         <div class='profile-bar'>
             <div id='profile-buttons' class='profile-buttons'></div>
-            <a href='/config'>Hardware config</a>
+            <div class='profile-links'>
+                <a href='/config'>Hardware config</a>
+                <a href='/script'>Control script</a>
+            </div>
         </div>
         <div class='content' id='content'>
             <p style='color:#999;'>Loading...</p>
