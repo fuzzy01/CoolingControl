@@ -133,6 +133,125 @@ public class ControlSessionTests : IDisposable
     }
 
     [Fact]
+    public void ReloadConfig_MonitorFactoryFailsOnceThenSucceeds_UsesTheNewMonitor()
+    {
+        var original = new FakeMonitor();
+        var calls = 0;
+        FakeMonitor? replacement = null;
+        var session = new ControlSession(
+            new ConfigHelper(_configPath),
+            () =>
+            {
+                calls++;
+                if (calls == 1)
+                    return original;
+                if (calls == 2)
+                    throw new InvalidOperationException("monitor failed");
+                replacement = new FakeMonitor();
+                return replacement;
+            });
+
+        var result = session.ReloadConfig(() => true);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(3, calls);
+        Assert.True(original.Disposed);
+        Assert.Same(replacement, session.Monitor);
+        Assert.False(replacement!.Disposed);
+        Assert.Empty(session.Monitor.GetSensorValues());
+        Assert.Equal(40f, session.Script.CalculateControls([])["Fan"]);
+    }
+
+    [Fact]
+    public void ReloadConfig_MonitorRecreationKeepsFailing_DoesNotLeaveADisposedMonitor()
+    {
+        var original = new FakeMonitor();
+        var calls = 0;
+        var session = new ControlSession(
+            new ConfigHelper(_configPath),
+            () =>
+            {
+                calls++;
+                if (calls == 1)
+                    return original;
+                throw new InvalidOperationException("monitor failed");
+            });
+        var previous = session.Script;
+
+        var result = session.ReloadConfig(() => true);
+
+        Assert.False(result.Succeeded);
+        Assert.Same(original, session.Monitor);
+        Assert.False(original.Disposed);
+        Assert.Empty(session.Monitor.GetSensorValues());
+        Assert.Same(previous, session.Script);
+        Assert.Equal(40f, session.Script.CalculateControls([])["Fan"]);
+    }
+
+    [Fact]
+    public void ResumeAfterCalibration_MonitorRecreationKeepsFailing_DoesNotLeaveADisposedMonitor()
+    {
+        var original = new FakeMonitor();
+        var calls = 0;
+        var session = new ControlSession(
+            new ConfigHelper(_configPath),
+            () =>
+            {
+                calls++;
+                if (calls == 1)
+                    return original;
+                throw new InvalidOperationException("monitor failed");
+            });
+
+        var result = session.ResumeAfterCalibration(() => true);
+
+        Assert.False(result.Succeeded);
+        Assert.Same(original, session.Monitor);
+        Assert.False(original.Disposed);
+        Assert.Empty(session.Monitor.GetSensorValues());
+        Assert.Equal(40f, session.Script.CalculateControls([])["Fan"]);
+    }
+
+    [Fact]
+    public void ReloadScript_OnStartThrows_KeepsPreviousScript()
+    {
+        var monitor = new FakeMonitor();
+        var session = CreateSession(monitor);
+        var previous = session.Script;
+
+        File.WriteAllText(_scriptPath,
+            """
+            function on_start()
+                error("start failed")
+            end
+
+            function calculate_controls(sensors)
+                return { { alias = "Fan", value = 99 } }
+            end
+            """);
+        var result = session.ReloadScript();
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("previous script is still running", result.Message);
+        Assert.Same(previous, session.Script);
+        Assert.Equal(40f, session.Script.CalculateControls([])["Fan"]);
+        Assert.Equal(0, monitor.ReleaseCount);
+        Assert.False(monitor.Disposed);
+    }
+
+    [Fact]
+    public void ReloadScript_Failure_DoesNotThrow()
+    {
+        var session = CreateSession(new FakeMonitor());
+        File.WriteAllText(_scriptPath, "function calculate_controls(");
+
+        var result = session.ReloadScript();
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(40f, session.Script.CalculateControls([])["Fan"]);
+    }
+
+    [Fact]
     public void ResumeAfterCalibration_ScriptFailure_DoesNotReportSaved()
     {
         var session = CreateSession(new FakeMonitor());
@@ -171,11 +290,20 @@ public class ControlSessionTests : IDisposable
         public int ReleaseCount { get; private set; }
         public bool Disposed { get; private set; }
 
-        public Dictionary<string, float?> GetSensorValues() => [];
+        public Dictionary<string, float?> GetSensorValues()
+        {
+            if (Disposed)
+                throw new ObjectDisposedException(nameof(FakeMonitor));
+            return [];
+        }
         public Dictionary<string, float?> GetControlRPMValues() => [];
         public Dictionary<string, float?> GetControlValues() => [];
-        public Dictionary<string, bool> SetControls(Dictionary<string, float> controlValues, bool force = false) =>
-            controlValues.ToDictionary(pair => pair.Key, _ => true);
+        public Dictionary<string, bool> SetControls(Dictionary<string, float> controlValues, bool force = false)
+        {
+            if (Disposed)
+                throw new ObjectDisposedException(nameof(FakeMonitor));
+            return controlValues.ToDictionary(pair => pair.Key, _ => true);
+        }
 
         public Dictionary<string, bool> ReleaseControls()
         {

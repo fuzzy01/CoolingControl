@@ -13,6 +13,7 @@ internal sealed class ControlSession
     private readonly ConfigHelper _config;
     private readonly Func<IMonitoringPlatform> _createMonitor;
     private readonly Func<string, ControlScript> _createScript;
+    private IMonitoringPlatform? _releasedMonitor;
 
     public ControlSession(
         ConfigHelper config,
@@ -45,24 +46,24 @@ internal sealed class ControlSession
         }
 
         var monitorError = RecreateMonitor();
-        if (!configOk)
-        {
-            ResumePrevious();
-            return Fail(configError ?? "Config reload failed.");
-        }
-
         if (monitorError != null)
         {
             ResumePrevious();
             return Fail("Config reload failed. " + monitorError);
         }
 
-        return SwapLoadedScript(keepPreviousRunning: false, "Config reload failed.");
+        if (!configOk)
+        {
+            ResumePrevious();
+            return Fail(configError ?? "Config reload failed.");
+        }
+
+        return SwapLoadedScript(previousStopped: true, "Config reload failed.");
     }
 
     public RestartResult ReloadScript()
     {
-        return SwapLoadedScript(keepPreviousRunning: true, "Script reload failed.");
+        return SwapLoadedScript(previousStopped: false, "Script reload failed.");
     }
 
     public RestartResult ResumeAfterCalibration(Func<bool> calibrate)
@@ -87,7 +88,7 @@ internal sealed class ControlSession
             return Fail((saved ? "Calibration saved, but control did not resume. " : "Calibration failed. ") + monitorError);
         }
 
-        var swap = SwapLoadedScript(keepPreviousRunning: false, saved ? "Calibration saved, but the script did not resume." : "Calibration failed.");
+        var swap = SwapLoadedScript(previousStopped: true, saved ? "Calibration saved, but the script did not resume." : "Calibration failed.");
         if (!saved)
             return Fail(calibrationError ?? "Calibration failed.");
         if (!swap.Succeeded)
@@ -95,7 +96,7 @@ internal sealed class ControlSession
         return new RestartResult(true, "Calibration saved.");
     }
 
-    private RestartResult SwapLoadedScript(bool keepPreviousRunning, string failurePrefix)
+    private RestartResult SwapLoadedScript(bool previousStopped, string failurePrefix)
     {
         ControlScript candidate;
         try
@@ -105,12 +106,25 @@ internal sealed class ControlSession
         catch (Exception ex)
         {
             Log.Error(ex, "Failed to load Lua script");
-            if (!keepPreviousRunning)
+            if (previousStopped)
                 ResumePrevious();
             return Fail(failurePrefix + " The previous script is still running. " + ex.Message);
         }
 
-        if (keepPreviousRunning)
+        try
+        {
+            candidate.OnStart();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Error in Lua on_start");
+            DisposeScript(candidate);
+            if (previousStopped)
+                ResumePrevious();
+            return Fail(failurePrefix + " The previous script is still running. " + ex.Message);
+        }
+
+        if (!previousStopped)
         {
             try
             {
@@ -122,25 +136,8 @@ internal sealed class ControlSession
             }
         }
 
-        try
-        {
-            Script.Dispose();
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Error disposing script");
-        }
-
+        DisposeScript(Script);
         Script = candidate;
-        try
-        {
-            Script.OnStart();
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Error in Lua on_start");
-        }
-
         return new RestartResult(true, "");
     }
 
@@ -164,28 +161,52 @@ internal sealed class ControlSession
             Log.Error(ex, "Error releasing controls");
         }
 
+        _releasedMonitor = Monitor;
+    }
+
+    private string? RecreateMonitor()
+    {
+        Exception? lastError = null;
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            try
+            {
+                var next = _createMonitor();
+                DisposeReleasedMonitor();
+                Monitor = next;
+                return null;
+            }
+            catch (Exception ex)
+            {
+                lastError = ex;
+                Log.Error(ex, "Failed to resume control");
+            }
+        }
+
+        if (_releasedMonitor != null)
+        {
+            Monitor = _releasedMonitor;
+            _releasedMonitor = null;
+        }
+
+        return lastError?.Message ?? "Failed to resume control.";
+    }
+
+    private void DisposeReleasedMonitor()
+    {
+        if (_releasedMonitor == null)
+            return;
+
         try
         {
-            Monitor.Dispose();
+            _releasedMonitor.Dispose();
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Error disposing monitor");
         }
-    }
 
-    private string? RecreateMonitor()
-    {
-        try
-        {
-            Monitor = _createMonitor();
-            return null;
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Failed to resume control");
-            return ex.Message;
-        }
+        _releasedMonitor = null;
     }
 
     private void ResumePrevious()
@@ -197,6 +218,18 @@ internal sealed class ControlSession
         catch (Exception ex)
         {
             Log.Error(ex, "Error in Lua on_start");
+        }
+    }
+
+    private static void DisposeScript(ControlScript script)
+    {
+        try
+        {
+            script.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Error disposing script");
         }
     }
 

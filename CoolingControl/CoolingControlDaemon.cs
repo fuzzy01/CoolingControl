@@ -309,7 +309,7 @@ public class CoolingControlDaemon : BackgroundService
         RecordLoad(result);
         _calibration.Finish(result.Succeeded, alias, result.Succeeded ? null : result.Message);
         if (!result.Succeeded)
-            throw new InvalidOperationException(result.Message);
+            Log.Error("Calibration resume failed: {Message}", result.Message);
     }
 
     private void RunReload()
@@ -320,7 +320,7 @@ public class CoolingControlDaemon : BackgroundService
         RecordLoad(result);
         _reload.Finish(result.Succeeded, result.Succeeded ? null : result.Message);
         if (!result.Succeeded)
-            throw new InvalidOperationException(result.Message);
+            Log.Error("Reload failed: {Message}", result.Message);
     }
 
     private void RecordLoad(RestartResult result)
