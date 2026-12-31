@@ -133,6 +133,33 @@ public class ControlSessionTests : IDisposable
     }
 
     [Fact]
+    public void ReloadConfig_DisposesTheReleasedMonitorBeforeCreatingTheReplacement()
+    {
+        var original = new FakeMonitor();
+        var started = false;
+        var session = new ControlSession(
+            new ConfigHelper(_configPath),
+            () =>
+            {
+                if (!started)
+                {
+                    started = true;
+                    return original;
+                }
+
+                Assert.True(original.Disposed);
+                return new FakeMonitor();
+            });
+
+        var result = session.ReloadConfig(() => true);
+
+        Assert.True(result.Succeeded);
+        Assert.True(original.Disposed);
+        Assert.NotSame(original, session.Monitor);
+        Assert.Empty(session.Monitor!.GetSensorValues());
+    }
+
+    [Fact]
     public void ReloadConfig_MonitorFactoryFailsOnceThenSucceeds_UsesTheNewMonitor()
     {
         var original = new FakeMonitor();
@@ -145,6 +172,7 @@ public class ControlSessionTests : IDisposable
                 calls++;
                 if (calls == 1)
                     return original;
+                Assert.True(original.Disposed);
                 if (calls == 2)
                     throw new InvalidOperationException("monitor failed");
                 replacement = new FakeMonitor();
@@ -158,7 +186,7 @@ public class ControlSessionTests : IDisposable
         Assert.True(original.Disposed);
         Assert.Same(replacement, session.Monitor);
         Assert.False(replacement!.Disposed);
-        Assert.Empty(session.Monitor.GetSensorValues());
+        Assert.Empty(session.Monitor!.GetSensorValues());
         Assert.Equal(40f, session.Script.CalculateControls([])["Fan"]);
     }
 
@@ -167,6 +195,8 @@ public class ControlSessionTests : IDisposable
     {
         var original = new FakeMonitor();
         var calls = 0;
+        var allowCreate = false;
+        FakeMonitor? replacement = null;
         var session = new ControlSession(
             new ConfigHelper(_configPath),
             () =>
@@ -174,18 +204,26 @@ public class ControlSessionTests : IDisposable
                 calls++;
                 if (calls == 1)
                     return original;
-                throw new InvalidOperationException("monitor failed");
+                if (!allowCreate)
+                    throw new InvalidOperationException("monitor failed");
+                replacement = new FakeMonitor();
+                return replacement;
             });
         var previous = session.Script;
 
         var result = session.ReloadConfig(() => true);
 
         Assert.False(result.Succeeded);
-        Assert.Same(original, session.Monitor);
-        Assert.False(original.Disposed);
-        Assert.Empty(session.Monitor.GetSensorValues());
+        Assert.True(original.Disposed);
+        Assert.NotSame(original, session.Monitor);
+        Assert.Null(session.Monitor);
         Assert.Same(previous, session.Script);
         Assert.Equal(40f, session.Script.CalculateControls([])["Fan"]);
+
+        allowCreate = true;
+        Assert.True(session.TryRestoreMonitor());
+        Assert.Same(replacement, session.Monitor);
+        Assert.Empty(session.Monitor!.GetSensorValues());
     }
 
     [Fact]
@@ -193,6 +231,8 @@ public class ControlSessionTests : IDisposable
     {
         var original = new FakeMonitor();
         var calls = 0;
+        var allowCreate = false;
+        FakeMonitor? replacement = null;
         var session = new ControlSession(
             new ConfigHelper(_configPath),
             () =>
@@ -200,16 +240,24 @@ public class ControlSessionTests : IDisposable
                 calls++;
                 if (calls == 1)
                     return original;
-                throw new InvalidOperationException("monitor failed");
+                if (!allowCreate)
+                    throw new InvalidOperationException("monitor failed");
+                replacement = new FakeMonitor();
+                return replacement;
             });
 
         var result = session.ResumeAfterCalibration(() => true);
 
         Assert.False(result.Succeeded);
-        Assert.Same(original, session.Monitor);
-        Assert.False(original.Disposed);
-        Assert.Empty(session.Monitor.GetSensorValues());
+        Assert.True(original.Disposed);
+        Assert.NotSame(original, session.Monitor);
+        Assert.Null(session.Monitor);
         Assert.Equal(40f, session.Script.CalculateControls([])["Fan"]);
+
+        allowCreate = true;
+        Assert.True(session.TryRestoreMonitor());
+        Assert.Same(replacement, session.Monitor);
+        Assert.Empty(session.Monitor!.GetSensorValues());
     }
 
     [Fact]

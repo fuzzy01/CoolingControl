@@ -27,8 +27,16 @@ internal sealed class ControlSession
         Script = _createScript(config.Config.ScriptPath);
     }
 
-    public IMonitoringPlatform Monitor { get; private set; }
+    public IMonitoringPlatform? Monitor { get; private set; }
     public ControlScript Script { get; private set; }
+
+    public bool TryRestoreMonitor()
+    {
+        if (Monitor != null)
+            return true;
+
+        return TryCreateMonitor(out _);
+    }
 
     public RestartResult ReloadConfig(Func<bool> reloadConfig)
     {
@@ -154,7 +162,7 @@ internal sealed class ControlSession
 
         try
         {
-            Monitor.ReleaseControls();
+            Monitor?.ReleaseControls();
         }
         catch (Exception ex)
         {
@@ -162,34 +170,41 @@ internal sealed class ControlSession
         }
 
         _releasedMonitor = Monitor;
+        Monitor = null;
     }
 
     private string? RecreateMonitor()
     {
+        DisposeReleasedMonitor();
         Exception? lastError = null;
         for (var attempt = 0; attempt < 2; attempt++)
         {
-            try
-            {
-                var next = _createMonitor();
-                DisposeReleasedMonitor();
-                Monitor = next;
+            if (TryCreateMonitor(out lastError))
                 return null;
-            }
-            catch (Exception ex)
-            {
-                lastError = ex;
-                Log.Error(ex, "Failed to resume control");
-            }
         }
 
-        if (_releasedMonitor != null)
-        {
-            Monitor = _releasedMonitor;
-            _releasedMonitor = null;
-        }
+        // Both attempts failed. Prefer a live replacement for the session that keeps running.
+        if (TryCreateMonitor(out lastError))
+            return null;
 
+        Monitor = null;
         return lastError?.Message ?? "Failed to resume control.";
+    }
+
+    private bool TryCreateMonitor(out Exception? error)
+    {
+        try
+        {
+            Monitor = _createMonitor();
+            error = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex;
+            Log.Error(ex, "Failed to resume control");
+            return false;
+        }
     }
 
     private void DisposeReleasedMonitor()

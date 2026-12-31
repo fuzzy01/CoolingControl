@@ -164,13 +164,18 @@ public class CoolingControlDaemon : BackgroundService
                         {
                             RunReload();
                         }
+                        else if (_session.Monitor == null && !_session.TryRestoreMonitor())
+                        {
+                            Log.Error("Control monitor is unavailable");
+                        }
                         else
                         {
+                            var monitor = _session.Monitor!;
                             if (_hardwareCatalog.IsRefreshRequested)
                             {
                                 try
                                 {
-                                    _hardwareCatalog.Publish(_session.Monitor.GetHardwareCatalog());
+                                    _hardwareCatalog.Publish(monitor.GetHardwareCatalog());
                                 }
                                 catch (Exception ex)
                                 {
@@ -180,7 +185,7 @@ public class CoolingControlDaemon : BackgroundService
                             }
 
                             // Get sensor data
-                            var sensorData = _session.Monitor.GetSensorValues();
+                            var sensorData = monitor.GetSensorValues();
                             lastSensors = new Dictionary<string, float?>(sensorData);
 
                             // Execute script to get control settings
@@ -194,13 +199,13 @@ public class CoolingControlDaemon : BackgroundService
                             }
 
                             // Apply control settings
-                            var res = _session.Monitor.SetControls(settings);
+                            var res = monitor.SetControls(settings);
 
                             var alertMessages = PublishAlerts(sensorData, PruneErrors(), activeAlerts);
                             if (_config.Config.StatusServerEnabled)
                             {
                                 // Update status snapshot for HTTP server
-                                var controlRpmData = _session.Monitor.GetControlRPMValues();
+                                var controlRpmData = monitor.GetControlRPMValues();
                                 _statusSnapshot.Update(sensorData, settings, controlRpmData, DateTime.UtcNow, alertMessages);
                             }
                         }
@@ -219,11 +224,11 @@ public class CoolingControlDaemon : BackgroundService
                         {
                             case PowerModes.Suspend:
                                 _session.Script.OnSuspend();
-                                _session.Monitor.Suspend();
+                                _session.Monitor?.Suspend();
                                 isSuspended = true;
                                 break;
                             case PowerModes.Resume:
-                                _session.Monitor.Resume();
+                                _session.Monitor?.Resume();
                                 _session.Script.OnResume();
                                 isSuspended = false;
                                 break;
@@ -262,7 +267,7 @@ public class CoolingControlDaemon : BackgroundService
             try
             {
                 // Set controls to default values on exit
-                _session.Monitor.ReleaseControls();
+                _session.Monitor?.ReleaseControls();
             }
             catch (Exception ex)
             {
@@ -271,7 +276,7 @@ public class CoolingControlDaemon : BackgroundService
 
             try
             {
-                _session.Monitor.Dispose();
+                _session.Monitor?.Dispose();
             }
             catch (Exception ex)
             {
