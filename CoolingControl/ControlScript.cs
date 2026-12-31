@@ -20,9 +20,18 @@ public class ControlScript : IDisposable
     private readonly LuaFunction? _on_profile_changed;
     private string _activeProfile = "";
 
+    public string LoadedHash { get; }
+    public string ScriptPath { get; }
+
     public ControlScript(ConfigHelper config)
+        : this(config, config.Config.ScriptPath)
+    {
+    }
+
+    public ControlScript(ConfigHelper config, string scriptPath)
     {
         _config = config;
+        ScriptPath = scriptPath;
         _lua = new Lua();
         _lua.LoadCLRPackage();
         _lua.RegisterFunction("log_debug", typeof(ControlScript).GetMethod(nameof(LuaLogDebug), System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static));
@@ -32,14 +41,15 @@ public class ControlScript : IDisposable
         _lua["active_profile"] = _activeProfile;
         try
         {
-            _lua.DoFile(config.Config.ScriptPath);
+            _lua.DoFile(scriptPath);
         }
         catch (Exception ex)
         {
-            throw new InvalidOperationException($"Failed to load Lua script '{config.Config.ScriptPath}': {ex.Message}", ex);
+            throw new InvalidOperationException($"Failed to load Lua script '{scriptPath}': {ex.Message}", ex);
         }
 
-        _calculate_controls = _lua["calculate_controls"] as LuaFunction ?? throw new InvalidOperationException($"Lua script '{config.Config.ScriptPath}' must define a 'calculate_controls' function");
+        LoadedHash = ScriptHash.OfFile(scriptPath);
+        _calculate_controls = _lua["calculate_controls"] as LuaFunction ?? throw new InvalidOperationException($"Lua script '{scriptPath}' must define a 'calculate_controls' function");
         _on_start = _lua["on_start"] as LuaFunction;
         _on_stop = _lua["on_stop"] as LuaFunction;
         _on_suspend = _lua["on_suspend"] as LuaFunction;

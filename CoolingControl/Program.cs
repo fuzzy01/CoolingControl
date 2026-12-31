@@ -144,6 +144,7 @@ class Program
                 services.AddSingleton<IStatusSnapshot, StatusSnapshot>();
                 services.AddSingleton<CalibrationRequest>();
                 services.AddSingleton<ConfigReload>();
+                services.AddSingleton<LoadedScriptState>();
                 services.AddHostedService<StatusServer>();
                 services.AddHostedService<CoolingControlDaemon>();
             });
