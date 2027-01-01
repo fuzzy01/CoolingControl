@@ -39,6 +39,54 @@ public class ScriptPageTests
         Assert.Contains("comment: point.comment || ''", html);
     }
 
+    [Fact]
+    public void ScriptPage_KeepsInsertAvailableWhenCurvesExist()
+    {
+        var html = StatusServer.ScriptPageHtml;
+
+        Assert.Contains("id=\"insert-starter\"", html);
+        Assert.Contains("id=\"insert-curve-table\"", html);
+        Assert.Contains("Insert curve table", html);
+        Assert.Contains("document.getElementById('insert-curve-table').hidden = editable.length === 0;", html);
+        Assert.Contains("document.getElementById('insert-starter').addEventListener('click'", html);
+        Assert.Contains("document.getElementById('insert-curve-table').addEventListener('click'", html);
+        Assert.Contains("function nextStarterName(src)", html);
+        Assert.Contains("if (!used.starter_curve) return 'starter_curve';", html);
+        Assert.Contains("while (used['starter_curve_' + n]) n++;", html);
+        Assert.Contains("function insertCurveIntoText(current, block)", html);
+        Assert.Contains("return current.slice(0, at) + insertion + current.slice(at);", html);
+        Assert.Contains("function insertionAfterLastCurve(src)", html);
+        Assert.Contains("if (utf8Length(next) > 64 * 1024)", html);
+        Assert.Contains("The insert was refused because the script would be larger than 64 KiB.", html);
+        Assert.Contains("calculate_controls was left unchanged", html);
+        Assert.Contains("local starter_curve", html);
+        Assert.Contains("sensor_value = 30, control_value = 20", html);
+        Assert.Contains("sensor_value = 80, control_value = 100", html);
+    }
+
+    [Fact]
+    public void ScriptPage_HasChartTickAndPointValueHooks()
+    {
+        var html = StatusServer.ScriptPageHtml;
+
+        Assert.Contains("id=\"curve-chart\"", html);
+        Assert.Contains("id=\"curve-point-readout\"", html);
+        Assert.Contains("window.devicePixelRatio", html);
+        Assert.Contains("const tickMark = 6;", html);
+        Assert.Contains("function keepFittedLabels(ticks, overlaps)", html);
+        Assert.Contains("ctx.strokeStyle = '#e4e8ee';", html);
+        Assert.Contains("ctx.fillStyle = '#5b6470';", html);
+        Assert.Contains("ctx.fillStyle = '#333';", html);
+        Assert.Contains("ctx.fillText('sensor_value'", html);
+        Assert.Contains("ctx.fillText('control_value'", html);
+        Assert.Contains("ctx.lineTo(point.x, plotBottom);", html);
+        Assert.Contains("ctx.lineTo(plotLeft, point.y);", html);
+        Assert.Contains("String(point.sensorValue) + ', ' + String(point.controlValue)", html);
+        Assert.Contains("function formatPointReadout(index, point)", html);
+        Assert.Contains("sensor_value ' + point.sensorValue + ', control_value '", html);
+        Assert.Contains("document.getElementById('curve-chart').addEventListener('click'", html);
+    }
+
     private static int CountOccurrences(string text, string value)
     {
         var count = 0;
