@@ -472,6 +472,7 @@ public partial class StatusServer
                 })();
             </script>
             <style>
+                html { color-scheme: light; }
                 body { font-family: 'Segoe UI', sans-serif; background: #f0f2f5; margin: 0; color: #333; }
                 .container { max-width: 1680px; margin: 0 auto; padding: 20px; }
                 a { color: #4c51bf; }
@@ -486,6 +487,17 @@ public partial class StatusServer
                 label { display: block; margin: 8px 0 2px; font-size: 13px; color: #555; }
                 input, select { padding: 4px 6px; }
                 .message { margin-top: 12px; font-weight: 600; }
+                html[data-theme="dark"] { color-scheme: dark; }
+                html[data-theme="dark"] body { background: #12151a; color: #e6e8eb; }
+                html[data-theme="dark"] a { color: #a5b4fc; }
+                html[data-theme="dark"] .note { color: #9aa3ad; }
+                html[data-theme="dark"] .card { background: #1c2128; box-shadow: 0 1px 4px rgba(0,0,0,0.45); }
+                html[data-theme="dark"] th, html[data-theme="dark"] td { border-bottom-color: #3d4654; }
+                html[data-theme="dark"] label { color: #9aa3ad; }
+                html[data-theme="dark"] input, html[data-theme="dark"] select { background: #12151a; color: #e6e8eb; border: 1px solid #3d4654; }
+                html[data-theme="dark"] button { background: #232a33; color: #e6e8eb; border: 1px solid #3d4654; }
+                html[data-theme="dark"] button:disabled { opacity: 0.55; }
+                html[data-theme="dark"] .message { color: #e6e8eb; }
             </style>
         </head>
         <body>
