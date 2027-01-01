@@ -81,7 +81,7 @@ public class ScriptPageTests
         Assert.Contains("ctx.fillText('control_value'", html);
         Assert.Contains("ctx.lineTo(point.x, plotBottom);", html);
         Assert.Contains("ctx.lineTo(plotLeft, point.y);", html);
-        Assert.Contains("String(point.sensorValue) + ', ' + String(point.controlValue)", html);
+        Assert.DoesNotContain("String(point.sensorValue) + ', ' + String(point.controlValue)", html);
         Assert.Contains("function formatPointReadout(index, point)", html);
         Assert.Contains("sensor_value ' + point.sensorValue + ', control_value '", html);
         Assert.Contains("document.getElementById('curve-chart').addEventListener('click'", html);
