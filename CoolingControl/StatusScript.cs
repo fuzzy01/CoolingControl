@@ -470,6 +470,7 @@ public partial class StatusServer
                         <button id="insert-starter" type="button">Insert starter curve</button>
                     </div>
                     <div class="curve-list" id="curve-list"></div>
+                    <button id="insert-curve-table" type="button" hidden>Insert curve table</button>
                     <div id="curve-uneditable" class="curve-uneditable"></div>
                     <div id="curve-editor" hidden>
                         <p id="curve-title"></p>
@@ -907,6 +908,7 @@ public partial class StatusServer
                     const editable = scannedCurves.filter(function (curve) { return curve.editable; });
                     const blocked = scannedCurves.filter(function (curve) { return !curve.editable; });
                     document.getElementById('curve-empty').hidden = editable.length > 0;
+                    document.getElementById('insert-curve-table').hidden = editable.length === 0;
                     document.getElementById('curve-list').innerHTML = editable.map(function (curve, index) {
                         return '<button type="button" data-curve-index="' + index + '">' + escapeHtml(curveLabel(curve)) + '</button>';
                     }).join('');
@@ -1191,12 +1193,168 @@ public partial class StatusServer
                 document.getElementById('curve-apply').addEventListener('click', function () {
                     applyCurve();
                 });
-                document.getElementById('insert-starter').addEventListener('click', function () {
+                function utf8Length(text) {
+                    return new TextEncoder().encode(text).length;
+                }
+
+                function skipLuaCommentOrString(src, i) {
+                    const ch = src.charAt(i);
+                    if (ch === '-' && src.charAt(i + 1) === '-') {
+                        const longComment = readLongBracket(src, i + 2);
+                        if (longComment) return longComment.end;
+                        const end = src.indexOf('\n', i + 2);
+                        return end === -1 ? src.length : end;
+                    }
+                    if (ch === '"' || ch === "'") return readShortString(src, i);
+                    if (ch === '[') {
+                        const longString = readLongBracket(src, i);
+                        if (longString) return longString.end;
+                    }
+                    return i;
+                }
+
+                function luaIdentifiers(src) {
+                    const names = {};
+                    let i = 0;
+                    if (src.charAt(0) === '#' && src.charAt(1) === '!') {
+                        const end = src.indexOf('\n');
+                        i = end === -1 ? src.length : end + 1;
+                    }
+                    while (i < src.length) {
+                        const skipped = skipLuaCommentOrString(src, i);
+                        if (skipped !== i) {
+                            i = skipped;
+                            continue;
+                        }
+                        if (isIdentStart(src.charAt(i))) {
+                            let end = i + 1;
+                            while (end < src.length && isIdent(src.charAt(end))) end++;
+                            names[src.slice(i, end)] = true;
+                            i = end;
+                            continue;
+                        }
+                        i++;
+                    }
+                    return names;
+                }
+
+                function nextStarterName(src) {
+                    const used = luaIdentifiers(src);
+                    if (!used.starter_curve) return 'starter_curve';
+                    let n = 2;
+                    while (used['starter_curve_' + n]) n++;
+                    return 'starter_curve_' + n;
+                }
+
+                function starterCurveText(name) {
+                    if (name === 'starter_curve') return starterCurve;
+                    return 'local ' + name + ' = {\n    { sensor_value = 30, control_value = 20 },\n    { sensor_value = 80, control_value = 100 }\n}\n';
+                }
+
+                function lastLineCommentEnd(src, after) {
+                    let i = after;
+                    while (i < src.length && (src.charAt(i) === ' ' || src.charAt(i) === '\t')) i++;
+                    if (src.charAt(i) === ',') {
+                        i++;
+                        while (i < src.length && (src.charAt(i) === ' ' || src.charAt(i) === '\t')) i++;
+                    }
+                    if (src.charAt(i) !== '-' || src.charAt(i + 1) !== '-') return after;
+                    const end = src.indexOf('\n', i);
+                    if (end === -1) return src.length;
+                    return src.charAt(end - 1) === '\r' ? end - 1 : end;
+                }
+
+                function luaBraceDepth(src, index) {
+                    let depth = 0;
+                    let i = 0;
+                    if (src.charAt(0) === '#' && src.charAt(1) === '!') {
+                        const end = src.indexOf('\n');
+                        i = end === -1 ? src.length : end + 1;
+                    }
+                    const stop = Math.min(index, src.length);
+                    while (i < stop) {
+                        const skipped = skipLuaCommentOrString(src, i);
+                        if (skipped !== i) {
+                            i = skipped;
+                            continue;
+                        }
+                        const ch = src.charAt(i);
+                        if (ch === '{') depth++;
+                        else if (ch === '}') depth = Math.max(0, depth - 1);
+                        i++;
+                    }
+                    return depth;
+                }
+
+                function advanceToTopLevel(src, index) {
+                    let depth = luaBraceDepth(src, index);
+                    let i = index;
+                    while (i < src.length && depth > 0) {
+                        const skipped = skipLuaCommentOrString(src, i);
+                        if (skipped !== i) {
+                            i = skipped;
+                            continue;
+                        }
+                        const ch = src.charAt(i);
+                        if (ch === '{') depth++;
+                        else if (ch === '}') depth = Math.max(0, depth - 1);
+                        i++;
+                    }
+                    return lastLineCommentEnd(src, i);
+                }
+
+                function insertionAfterLastCurve(src) {
+                    if (!scannedCurves.length) return -1;
+                    let last = scannedCurves[0];
+                    scannedCurves.forEach(function (curve) {
+                        if (curve.end > last.end || (curve.end === last.end && curve.start > last.start)) last = curve;
+                    });
+                    let at = lastLineCommentEnd(src, last.end);
+                    if (luaBraceDepth(src, at) > 0) at = advanceToTopLevel(src, at);
+                    if (src.charAt(at) === '\r') at++;
+                    if (src.charAt(at) === '\n') at++;
+                    return at;
+                }
+
+                function insertCurveIntoText(current, block) {
+                    if (scannedCurves.length === 0) {
+                        if (current.length === 0) return block;
+                        return block + (current.charAt(0) === '\n' ? '' : '\n') + current;
+                    }
+                    const at = insertionAfterLastCurve(current);
+                    let insertion = block;
+                    if (at > 0 && current.charAt(at - 1) !== '\n') insertion = '\n' + insertion;
+                    return current.slice(0, at) + insertion + current.slice(at);
+                }
+
+                async function insertCurveTable() {
+                    if (curveScanTimer) {
+                        clearTimeout(curveScanTimer);
+                        curveScanTimer = 0;
+                    }
+                    await scanCurves();
                     const current = editor.value || '';
-                    editor.value = current.length === 0 ? starterCurve : starterCurve + (current.charAt(0) === '\n' ? '' : '\n') + current;
+                    const name = nextStarterName(current);
+                    const next = insertCurveIntoText(current, starterCurveText(name));
+                    if (utf8Length(next) > 64 * 1024) {
+                        showMessage('The insert was refused because the script would be larger than 64 KiB.');
+                        return;
+                    }
+                    editor.value = next;
                     refreshEditor();
-                    scanCurves();
-                    showMessage('Inserted starter_curve in the editor text. calculate_controls was left unchanged. Save and Reload are still required.');
+                    await scanCurves();
+                    const opened = scannedCurves.find(function (curve) {
+                        return curve.editable && curve.name === name;
+                    });
+                    if (opened) openCurve(opened);
+                    showMessage('Inserted ' + name + ' in the editor text. calculate_controls was left unchanged. Save and Reload are still required.');
+                }
+
+                document.getElementById('insert-starter').addEventListener('click', function () {
+                    insertCurveTable();
+                });
+                document.getElementById('insert-curve-table').addEventListener('click', function () {
+                    insertCurveTable();
                 });
 
                 refreshEditor();
