@@ -75,7 +75,7 @@ public class CurveTableTests
         var text = ReadSample("cooling_control_aio_sample.lua");
         var curve = CurveTables.Find(text).Single(item => item.Name == "cpu_fan_curve");
         var points = curve.Points.ToList();
-        points[1] = new CurvePoint(points[1].SensorValue, 45);
+        points[1] = points[1] with { ControlValue = 45 };
 
         var result = CurveTables.Rewrite(text, new CurveIdentity(curve.Name, curve.Start, curve.End), points);
 
@@ -104,7 +104,8 @@ public class CurveTableTests
         Assert.Equal(4, found.Points.Count);
         Assert.Equal(90, found.Points[^1].SensorValue);
         Assert.Equal(100, found.Points[^1].ControlValue);
-        Assert.Equal(text[curve.End..], result.Text[found.End..]);
+        var suffixStart = curve.PointSpans[^1].CommentAfterTable ? curve.PointSpans[^1].CommentEnd : curve.End;
+        Assert.Equal(text[suffixStart..], result.Text[found.End..]);
     }
 
     [Fact]
@@ -196,6 +197,125 @@ public class CurveTableTests
         Assert.Single(curves);
         Assert.False(curves[0].Editable);
         Assert.Contains("numeric literal", curves[0].Reason);
+    }
+
+    [Fact]
+    public void Find_ReturnsAioSamplePointCommentsIncludingTheLastLineComment()
+    {
+        var text = ReadSample("cooling_control_aio_sample.lua");
+        var curve = CurveTables.Find(text).Single(item => item.Name == "cpu_fan_curve");
+
+        Assert.Equal("Desktop idle / Light load", curve.Points[0].Comment);
+        Assert.Equal("Normal load / Gaming", curve.Points[1].Comment);
+        Assert.Equal("Critical temp, max RPM", curve.Points[^1].Comment);
+        Assert.Contains("-- Desktop idle / Light load", text);
+    }
+
+    [Fact]
+    public void Find_ReturnsEmptyCommentsForProfilesAndGpuTables()
+    {
+        var profiles = CurveTables.Find(ReadSample("cooling_control_profiles_sample.lua"))
+            .Single(curve => curve.Name == "curves.silent.cpu_fan");
+        Assert.All(profiles.Points, point => Assert.Equal("", point.Comment));
+
+        var gpu = CurveTables.Find(ReadSample("cooling_control_gpu_sample.lua")).Single(curve => curve.Editable);
+        Assert.All(gpu.Points, point => Assert.Equal("", point.Comment));
+    }
+
+    [Fact]
+    public void Rewrite_ChangingOneCommentKeepsTheOtherCommentsAndTheRestOfTheFile()
+    {
+        var text = ReadSample("cooling_control_aio_sample.lua");
+        var curve = CurveTables.Find(text).Single(item => item.Name == "cpu_fan_curve");
+        var points = curve.Points.ToList();
+        points[1] = points[1] with { Comment = "Gaming" };
+
+        var result = CurveTables.Rewrite(text, new CurveIdentity(curve.Name, curve.Start, curve.End), points);
+
+        Assert.True(result.Ok);
+        Assert.Equal(text[..curve.Start], result.Text[..curve.Start]);
+        var rewritten = CurveTables.Find(result.Text).Single(item => item.Name == "cpu_fan_curve");
+        Assert.Equal("Gaming", rewritten.Points[1].Comment);
+        Assert.Equal("Desktop idle / Light load", rewritten.Points[0].Comment);
+        Assert.Equal("Critical temp, max RPM", rewritten.Points[^1].Comment);
+        Assert.DoesNotContain("-- Normal load / Gaming", result.Text[rewritten.Start..rewritten.End]);
+        Assert.Contains("-- Normal load / Gaming", result.Text);
+        Assert.Contains("} } -- Critical temp, max RPM", result.Text);
+        Assert.Equal(text[curve.End..], result.Text[rewritten.End..]);
+    }
+
+    [Fact]
+    public void Rewrite_ClearingACommentRemovesItAndKeepsThePointNumbers()
+    {
+        var text = ReadSample("cooling_control_aio_sample.lua");
+        var curve = CurveTables.Find(text).Single(item => item.Name == "cpu_fan_curve");
+        var points = curve.Points.ToList();
+        points[0] = points[0] with { Comment = "" };
+
+        var result = CurveTables.Rewrite(text, new CurveIdentity(curve.Name, curve.Start, curve.End), points);
+
+        Assert.True(result.Ok);
+        Assert.DoesNotContain("-- Desktop idle / Light load", result.Text);
+        var rewritten = CurveTables.Find(result.Text).Single(item => item.Name == "cpu_fan_curve");
+        Assert.Equal("", rewritten.Points[0].Comment);
+        Assert.Equal(60, rewritten.Points[0].SensorValue);
+        Assert.Equal(20, rewritten.Points[0].ControlValue);
+        Assert.Equal("Normal load / Gaming", rewritten.Points[1].Comment);
+    }
+
+    [Fact]
+    public void Rewrite_AddingACommentToTheGpuTableWritesOnePointPerLine()
+    {
+        var text = ReadSample("cooling_control_gpu_sample.lua");
+        var curve = CurveTables.Find(text).Single(item => item.Editable);
+        var points = curve.Points.ToList();
+        points[0] = points[0] with { Comment = "Fan off" };
+
+        var result = CurveTables.Rewrite(text, new CurveIdentity(curve.Name, curve.Start, curve.End), points);
+
+        Assert.True(result.Ok);
+        var rewritten = CurveTables.Find(result.Text).Single(item => item.Name == "gpu_fan_curve");
+        Assert.False(rewritten.SingleLine);
+        Assert.Equal("Fan off", rewritten.Points[0].Comment);
+        Assert.Equal(0, rewritten.Points[0].ControlValue);
+        Assert.Contains("-- Fan off", result.Text);
+        Assert.Equal(text[..curve.Start], result.Text[..curve.Start]);
+        Assert.Equal(text[curve.End..], result.Text[rewritten.End..]);
+    }
+
+    [Fact]
+    public void Rewrite_AddingAPointKeepsCommentsOnTheRowsThatRemain()
+    {
+        var text = ReadSample("cooling_control_aio_sample.lua");
+        var curve = CurveTables.Find(text).Single(item => item.Name == "vrm_fan_cpu_curve");
+        var points = curve.Points.ToList();
+        points.Add(new CurvePoint(90, 100));
+
+        var result = CurveTables.Rewrite(text, new CurveIdentity(curve.Name, curve.Start, curve.End), points);
+
+        Assert.True(result.Ok);
+        var found = CurveTables.Find(result.Text).Single(item => item.Name == "vrm_fan_cpu_curve");
+        Assert.Equal(4, found.Points.Count);
+        Assert.Equal("Desktop idle", found.Points[0].Comment);
+        Assert.Equal(" High temp", found.Points[1].Comment);
+        Assert.Equal("Critical high temp, max RPM", found.Points[2].Comment);
+        Assert.Equal("", found.Points[3].Comment);
+        Assert.DoesNotContain("} } -- Critical high temp, max RPM", result.Text);
+    }
+
+    [Fact]
+    public void Rewrite_RefusesACommentThatContainsALineBreak()
+    {
+        var text = ReadSample("cooling_control_gpu_sample.lua");
+        var curve = CurveTables.Find(text).Single(item => item.Editable);
+        var points = curve.Points.ToList();
+        points[0] = points[0] with { Comment = "Fan off\nstill off" };
+
+        var result = CurveTables.Rewrite(text, new CurveIdentity(curve.Name, curve.Start, curve.End), points);
+
+        Assert.False(result.Ok);
+        Assert.Equal(text, result.Text);
+        Assert.Contains("line break", result.Message);
     }
 
     [Fact]

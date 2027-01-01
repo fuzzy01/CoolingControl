@@ -121,7 +121,8 @@ public partial class StatusServer
             points = curve.Points.Select(point => new
             {
                 sensorValue = point.SensorValue,
-                controlValue = point.ControlValue
+                controlValue = point.ControlValue,
+                comment = point.Comment
             })
         });
         WriteJson(response, 200, JsonSerializer.Serialize(new { curves }));
@@ -242,10 +243,34 @@ public partial class StatusServer
                 || !TryDouble(item, "sensorValue", out var sensor)
                 || !TryDouble(item, "controlValue", out var control))
                 return false;
-            points.Add(new CurvePoint(sensor, control));
+            if (!TryOptionalComment(item, out var comment))
+            {
+                message = "A point comment cannot contain a line break.";
+                return false;
+            }
+
+            points.Add(new CurvePoint(sensor, control, comment));
         }
 
         message = "";
+        return true;
+    }
+
+    private static bool TryOptionalComment(JsonElement root, out string comment)
+    {
+        comment = "";
+        foreach (var property in root.EnumerateObject())
+        {
+            if (!property.Name.Equals("comment", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (property.Value.ValueKind == JsonValueKind.Null)
+                return true;
+            if (property.Value.ValueKind != JsonValueKind.String)
+                return false;
+            comment = property.Value.GetString() ?? "";
+            return !comment.Contains('\n') && !comment.Contains('\r');
+        }
+
         return true;
     }
 
@@ -381,7 +406,7 @@ public partial class StatusServer
             <title>CoolingControl control script</title>
             <style>
                 body { font-family: 'Segoe UI', sans-serif; background: #f0f2f5; margin: 0; color: #333; }
-                .container { max-width: 1100px; margin: 0 auto; padding: 20px; }
+                .container { max-width: 1400px; margin: 0 auto; padding: 20px; }
                 a { color: #4c51bf; }
                 h1 { margin-bottom: 4px; }
                 .note { color: #666; }
@@ -414,8 +439,13 @@ public partial class StatusServer
                 .curves table { border-collapse: collapse; margin-top: 8px; }
                 .curves th, .curves td { border: 1px solid #d5dae2; padding: 4px 8px; text-align: left; }
                 .curves input { width: 8em; font-family: Consolas, monospace; }
+                .curves input.comment { width: 18em; }
                 .curve-list button { margin: 4px 6px 0 0; }
                 .curve-uneditable { color: #9b1c1c; margin-top: 8px; }
+                .curve-edit-row { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; margin-top: 8px; }
+                .curve-edit-main { flex: 1 1 420px; min-width: 0; }
+                .curve-chart-wrap { flex: 1 1 320px; min-width: 260px; }
+                #curve-chart { display: block; width: 100%; height: 280px; background: #fbfcfe; border: 1px solid #d5dae2; }
             </style>
         </head>
         <body>
@@ -443,13 +473,20 @@ public partial class StatusServer
                     <div id="curve-uneditable" class="curve-uneditable"></div>
                     <div id="curve-editor" hidden>
                         <p id="curve-title"></p>
-                        <table>
-                            <thead><tr><th>sensor_value</th><th>control_value</th><th></th></tr></thead>
-                            <tbody id="curve-points"></tbody>
-                        </table>
-                        <button id="curve-add" type="button">Add point</button>
-                        <button id="curve-apply" type="button">Apply</button>
-                        <p class="note" id="curve-note"></p>
+                        <div class="curve-edit-row">
+                            <div class="curve-edit-main">
+                                <table>
+                                    <thead><tr><th>sensor_value</th><th>control_value</th><th>comment</th><th></th></tr></thead>
+                                    <tbody id="curve-points"></tbody>
+                                </table>
+                                <button id="curve-add" type="button">Add point</button>
+                                <button id="curve-apply" type="button">Apply</button>
+                                <p class="note" id="curve-note"></p>
+                            </div>
+                            <div class="curve-chart-wrap">
+                                <canvas id="curve-chart" width="420" height="280" aria-label="Selected curve"></canvas>
+                            </div>
+                        </div>
                     </div>
                 </div>
                 <div>
@@ -515,6 +552,10 @@ public partial class StatusServer
 
                 function escapeHtml(text) {
                     return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                }
+
+                function escapeAttr(text) {
+                    return escapeHtml(String(text == null ? '' : text)).replace(/"/g, '&quot;');
                 }
 
                 function isDigit(ch) { return ch >= '0' && ch <= '9'; }
@@ -854,6 +895,7 @@ public partial class StatusServer
                 let scannedCurves = [];
                 let selectedCurve = null;
                 let editedPoints = [];
+                let lastChartPoints = null;
                 const starterCurve = 'local starter_curve = {\n    { sensor_value = 30, control_value = 20 },\n    { sensor_value = 80, control_value = 100 }\n}\n';
 
                 function curveLabel(curve) {
@@ -877,7 +919,10 @@ public partial class StatusServer
                         });
                         if (!still) {
                             selectedCurve = null;
+                            lastChartPoints = null;
                             document.getElementById('curve-editor').hidden = true;
+                        } else {
+                            drawCurveChart();
                         }
                     }
                 }
@@ -885,22 +930,21 @@ public partial class StatusServer
                 function renderPointEditor() {
                     const body = document.getElementById('curve-points');
                     body.innerHTML = editedPoints.map(function (point, index) {
-                        return '<tr><td><input data-point="' + index + '" data-field="sensor" value="' + point.sensorValue + '"></td>' +
-                            '<td><input data-point="' + index + '" data-field="control" value="' + point.controlValue + '"></td>' +
+                        return '<tr><td><input data-point="' + index + '" data-field="sensor" value="' + escapeAttr(point.sensorValue) + '"></td>' +
+                            '<td><input data-point="' + index + '" data-field="control" value="' + escapeAttr(point.controlValue) + '"></td>' +
+                            '<td><input class="comment" data-point="' + index + '" data-field="comment" value="' + escapeAttr(point.comment || '') + '"></td>' +
                             '<td><button type="button" data-remove="' + index + '"' + (editedPoints.length <= 2 ? ' disabled' : '') + '>Remove</button></td></tr>';
                     }).join('');
-                    const note = document.getElementById('curve-note');
-                    if (selectedCurve && editedPoints.length !== selectedCurve.points.length)
-                        note.textContent = 'Adding or removing a point rewrites this table on separate lines and drops trailing comments that no longer map to a kept point.';
-                    else
-                        note.textContent = '';
+                    document.getElementById('curve-note').textContent = '';
+                    drawCurveChart();
                 }
 
                 function openCurve(curve) {
                     selectedCurve = curve;
                     editedPoints = (curve.points || []).map(function (point) {
-                        return { sensorValue: point.sensorValue, controlValue: point.controlValue };
+                        return { sensorValue: point.sensorValue, controlValue: point.controlValue, comment: point.comment || '' };
                     });
+                    lastChartPoints = null;
                     document.getElementById('curve-title').textContent = curveLabel(curve);
                     document.getElementById('curve-editor').hidden = false;
                     renderPointEditor();
@@ -909,15 +953,112 @@ public partial class StatusServer
                 function readEditedPoints() {
                     const inputs = document.querySelectorAll('#curve-points input');
                     const points = editedPoints.map(function (point) {
-                        return { sensorValue: point.sensorValue, controlValue: point.controlValue };
+                        return { sensorValue: point.sensorValue, controlValue: point.controlValue, comment: point.comment || '' };
                     });
                     inputs.forEach(function (input) {
                         const index = Number(input.getAttribute('data-point'));
-                        const value = Number(input.value);
-                        if (input.getAttribute('data-field') === 'sensor') points[index].sensorValue = value;
-                        else points[index].controlValue = value;
+                        const field = input.getAttribute('data-field');
+                        if (field === 'comment') points[index].comment = input.value;
+                        else if (field === 'sensor') points[index].sensorValue = Number(input.value);
+                        else points[index].controlValue = Number(input.value);
                     });
                     return points;
+                }
+
+                function chartPointsFromFields() {
+                    const points = readEditedPoints();
+                    for (let i = 0; i < points.length; i++) {
+                        if (!isFinite(points[i].sensorValue) || !isFinite(points[i].controlValue)) return null;
+                        if (i > 0 && points[i].sensorValue <= points[i - 1].sensorValue) return null;
+                    }
+                    return points.length >= 2 ? points : null;
+                }
+
+                function drawCurveChart() {
+                    const canvas = document.getElementById('curve-chart');
+                    if (!canvas || !selectedCurve) return;
+                    const valid = chartPointsFromFields();
+                    if (valid) lastChartPoints = valid;
+                    const points = lastChartPoints;
+                    const ctx = canvas.getContext('2d');
+                    const width = canvas.clientWidth || canvas.width;
+                    const height = canvas.clientHeight || canvas.height;
+                    if (canvas.width !== width) canvas.width = width;
+                    if (canvas.height !== height) canvas.height = height;
+                    ctx.clearRect(0, 0, width, height);
+                    if (!points) return;
+
+                    const pad = { left: 48, right: 16, top: 16, bottom: 36 };
+                    let minX = points[0].sensorValue;
+                    let maxX = points[points.length - 1].sensorValue;
+                    let minY = points[0].controlValue;
+                    let maxY = points[0].controlValue;
+                    let allNonNegative = true;
+                    points.forEach(function (point) {
+                        if (point.controlValue < minY) minY = point.controlValue;
+                        if (point.controlValue > maxY) maxY = point.controlValue;
+                        if (point.controlValue < 0) allNonNegative = false;
+                    });
+                    if (allNonNegative) minY = Math.min(minY, 0);
+                    if (maxX === minX) { minX -= 1; maxX += 1; }
+                    if (maxY === minY) { minY -= 1; maxY += 1; }
+                    const xPad = (maxX - minX) * 0.08;
+                    const yPad = (maxY - minY) * 0.08;
+                    minX -= xPad;
+                    maxX += xPad;
+                    minY -= allNonNegative && minY === 0 ? 0 : yPad;
+                    maxY += yPad;
+
+                    function xOf(value) {
+                        return pad.left + (value - minX) / (maxX - minX) * (width - pad.left - pad.right);
+                    }
+                    function yOf(value) {
+                        return height - pad.bottom - (value - minY) / (maxY - minY) * (height - pad.top - pad.bottom);
+                    }
+
+                    ctx.strokeStyle = '#c5cad3';
+                    ctx.lineWidth = 1;
+                    ctx.beginPath();
+                    ctx.moveTo(pad.left, pad.top);
+                    ctx.lineTo(pad.left, height - pad.bottom);
+                    ctx.lineTo(width - pad.right, height - pad.bottom);
+                    ctx.stroke();
+
+                    ctx.fillStyle = '#5b6470';
+                    ctx.font = '12px Segoe UI, sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('sensor_value', (pad.left + width - pad.right) / 2, height - 10);
+                    ctx.save();
+                    ctx.translate(14, (pad.top + height - pad.bottom) / 2);
+                    ctx.rotate(-Math.PI / 2);
+                    ctx.fillText('control_value', 0, 0);
+                    ctx.restore();
+
+                    ctx.fillStyle = '#333';
+                    ctx.textAlign = 'right';
+                    ctx.fillText(String(points[0].sensorValue), xOf(points[0].sensorValue), height - pad.bottom + 14);
+                    ctx.textAlign = 'left';
+                    ctx.fillText(String(points[points.length - 1].sensorValue), xOf(points[points.length - 1].sensorValue) + 4, height - pad.bottom + 14);
+                    ctx.textAlign = 'right';
+                    ctx.fillText(String(minY === 0 && allNonNegative ? 0 : points.reduce(function (best, point) { return point.controlValue < best ? point.controlValue : best; }, points[0].controlValue)), pad.left - 6, yOf(allNonNegative ? 0 : minY) + 4);
+                    ctx.fillText(String(points.reduce(function (best, point) { return point.controlValue > best ? point.controlValue : best; }, points[0].controlValue)), pad.left - 6, yOf(points.reduce(function (best, point) { return point.controlValue > best ? point.controlValue : best; }, points[0].controlValue)) + 4);
+
+                    ctx.strokeStyle = '#4c51bf';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.moveTo(xOf(minX), yOf(points[0].controlValue));
+                    ctx.lineTo(xOf(points[0].sensorValue), yOf(points[0].controlValue));
+                    for (let i = 1; i < points.length; i++)
+                        ctx.lineTo(xOf(points[i].sensorValue), yOf(points[i].controlValue));
+                    ctx.lineTo(xOf(maxX), yOf(points[points.length - 1].controlValue));
+                    ctx.stroke();
+
+                    ctx.fillStyle = '#4c51bf';
+                    points.forEach(function (point) {
+                        ctx.beginPath();
+                        ctx.arc(xOf(point.sensorValue), yOf(point.controlValue), 4, 0, Math.PI * 2);
+                        ctx.fill();
+                    });
                 }
 
                 async function scanCurves() {
@@ -951,7 +1092,9 @@ public partial class StatusServer
                             name: selectedCurve.name,
                             start: selectedCurve.start,
                             end: selectedCurve.end,
-                            points: points
+                            points: points.map(function (point) {
+                                return { sensorValue: point.sensorValue, controlValue: point.controlValue, comment: point.comment || '' };
+                            })
                         })
                     });
                     const data = await readJson(response);
@@ -1033,11 +1176,16 @@ public partial class StatusServer
                     editedPoints.splice(Number(button.getAttribute('data-remove')), 1);
                     renderPointEditor();
                 });
+                document.getElementById('curve-points').addEventListener('input', function () {
+                    editedPoints = readEditedPoints();
+                    drawCurveChart();
+                });
+                window.addEventListener('resize', function () { drawCurveChart(); });
                 document.getElementById('curve-add').addEventListener('click', function () {
                     if (!selectedCurve) return;
                     editedPoints = readEditedPoints();
                     const last = editedPoints[editedPoints.length - 1] || { sensorValue: 0, controlValue: 0 };
-                    editedPoints.push({ sensorValue: last.sensorValue + 1, controlValue: last.controlValue });
+                    editedPoints.push({ sensorValue: last.sensorValue + 1, controlValue: last.controlValue, comment: '' });
                     renderPointEditor();
                 });
                 document.getElementById('curve-apply').addEventListener('click', function () {
