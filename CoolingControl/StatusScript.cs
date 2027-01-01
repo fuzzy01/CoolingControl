@@ -443,6 +443,7 @@ public partial class StatusServer
                 .tok-host { color: #0f5f8a; font-weight: 600; }
                 .tok-library { color: #0f766e; }
                 button { margin: 12px 6px 0 0; }
+                #theme-switch { margin: 0 0 0 8px; }
                 .message { margin-top: 12px; font-weight: 600; white-space: pre-wrap; }
                 .state { margin-top: 8px; }
                 .curves { margin-top: 20px; padding: 14px; background: #fff; border: 1px solid #c5cad3; }
@@ -463,7 +464,7 @@ public partial class StatusServer
         </head>
         <body>
             <div class="container">
-                <p><a href="/">Status</a> · <a href="/config">Hardware config</a></p>
+                <p><a href="/">Status</a> · <a href="/config">Hardware config</a> <button type="button" id="theme-switch">Dark</button></p>
                 <h1>Control script</h1>
                 <p class="note">Save writes the file named by ScriptPath. The running service keeps the previously loaded script until Reload succeeds. A script reload keeps the last fan duties until the new script loads. Control pauses while the script loads.</p>
                 <p class="path" id="script-path"></p>
@@ -1616,6 +1617,27 @@ public partial class StatusServer
                 document.getElementById('insert-curve-table').addEventListener('click', function () {
                     insertCurveTable();
                 });
+
+                function currentTheme() {
+                    return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+                }
+
+                function applyTheme(theme) {
+                    document.documentElement.setAttribute('data-theme', theme);
+                    document.documentElement.style.colorScheme = theme;
+                    const button = document.getElementById('theme-switch');
+                    if (button) button.textContent = theme === 'dark' ? 'Light' : 'Dark';
+                }
+
+                applyTheme(currentTheme());
+                const themeSwitch = document.getElementById('theme-switch');
+                if (themeSwitch) {
+                    themeSwitch.addEventListener('click', function () {
+                        const next = currentTheme() === 'dark' ? 'light' : 'dark';
+                        applyTheme(next);
+                        try { localStorage.setItem('coolingcontrol-theme', next); } catch (e) {}
+                    });
+                }
 
                 refreshEditor();
                 loadScript().then(watchReload);

@@ -399,8 +399,9 @@ public partial class StatusServer : IHostedService, IDisposable
         .profile-bar { display: flex; flex-wrap: nowrap; gap: 8px; align-items: center; padding: 16px 30px 0; }
         .profile-buttons { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; min-width: 0; }
         .profile-bar a { flex: 0 0 auto; color: #667eea; font-family: inherit; font-size: 13px; font-weight: 600; text-decoration: none; white-space: nowrap; }
-        .profile-links { margin-left: auto; display: flex; gap: 12px; flex: 0 0 auto; }
+        .profile-links { margin-left: auto; display: flex; align-items: center; gap: 12px; flex: 0 0 auto; }
         .profile-btn { border: 1px solid #c5cdf5; background: white; color: #333; border-radius: 4px; padding: 4px 10px; font-family: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+        #theme-switch { border: 1px solid #c5cdf5; background: white; color: #333; border-radius: 4px; padding: 4px 10px; font-family: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
         .profile-btn.profile-active { background: #667eea; color: white; border-color: #667eea; }
         @media (max-width: 768px) { .charts-grid { grid-template-columns: 1fr; } .chart-container { height: 200px; } }
     </style>
@@ -416,6 +417,7 @@ public partial class StatusServer : IHostedService, IDisposable
             <div class='profile-links'>
                 <a href='/config'>Hardware config</a>
                 <a href='/script'>Control script</a>
+                <button type='button' id='theme-switch'>Dark</button>
             </div>
         </div>
         <div class='content' id='content'>
@@ -678,6 +680,27 @@ public partial class StatusServer : IHostedService, IDisposable
             const div = document.createElement('div');
             div.textContent = text;
             return div.innerHTML;
+        }
+
+        function currentTheme() {
+            return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+        }
+
+        function applyTheme(theme) {
+            document.documentElement.setAttribute('data-theme', theme);
+            document.documentElement.style.colorScheme = theme;
+            const button = document.getElementById('theme-switch');
+            if (button) button.textContent = theme === 'dark' ? 'Light' : 'Dark';
+        }
+
+        applyTheme(currentTheme());
+        const themeSwitch = document.getElementById('theme-switch');
+        if (themeSwitch) {
+            themeSwitch.addEventListener('click', function () {
+                const next = currentTheme() === 'dark' ? 'light' : 'dark';
+                applyTheme(next);
+                try { localStorage.setItem('coolingcontrol-theme', next); } catch (e) {}
+            });
         }
 
         document.addEventListener('click', function (event) {

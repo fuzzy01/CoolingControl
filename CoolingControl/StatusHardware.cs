@@ -481,6 +481,7 @@ public partial class StatusServer
                 table { width: 100%; border-collapse: collapse; }
                 th, td { text-align: left; padding: 8px; border-bottom: 1px solid #eee; vertical-align: top; white-space: nowrap; }
                 button { margin-right: 6px; }
+                #theme-switch { margin: 0 0 0 8px; }
                 #add-sensor, #add-control, #reload-config { margin-top: 16px; }
                 label { display: block; margin: 8px 0 2px; font-size: 13px; color: #555; }
                 input, select { padding: 4px 6px; }
@@ -489,7 +490,7 @@ public partial class StatusServer
         </head>
         <body>
             <div class="container">
-                <p><a href="/">Status</a> · <a href="/script">Control script</a></p>
+                <p><a href="/">Status</a> · <a href="/script">Control script</a> <button type="button" id="theme-switch">Dark</button></p>
                 <h1>Hardware config</h1>
                 <p class="note">Changes are saved immediately. Choose Reload config before a saved change is read or driven. Reload succeeds only after the saved script is running. If the script fails to load, this page shows the failure and the previous script keeps running. Add, edit, delete, and reorder are unavailable while a reload or calibration is running. Restart service on the tray menu also loads the file.</p>
                 <button id="reload-config" type="button">Reload config</button>
@@ -998,6 +999,27 @@ public partial class StatusServer
                         ? 'Deleted. Choose Reload config before this is read or driven.'
                         : await rejectedText(response, 'Delete failed.');
                     if (response.ok) await loadConfig();
+                }
+
+                function currentTheme() {
+                    return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+                }
+
+                function applyTheme(theme) {
+                    document.documentElement.setAttribute('data-theme', theme);
+                    document.documentElement.style.colorScheme = theme;
+                    const button = document.getElementById('theme-switch');
+                    if (button) button.textContent = theme === 'dark' ? 'Light' : 'Dark';
+                }
+
+                applyTheme(currentTheme());
+                const themeSwitch = document.getElementById('theme-switch');
+                if (themeSwitch) {
+                    themeSwitch.addEventListener('click', function () {
+                        const next = currentTheme() === 'dark' ? 'light' : 'dark';
+                        applyTheme(next);
+                        try { localStorage.setItem('coolingcontrol-theme', next); } catch (e) {}
+                    });
                 }
 
                 loadConfig().then(function () {
