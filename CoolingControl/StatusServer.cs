@@ -351,18 +351,28 @@ public partial class StatusServer : IHostedService, IDisposable
         response.Close();
     }
 
-    private string GenerateHtml()
-    {
-        return """
+    internal const string DashboardPageHtml = """
 <!DOCTYPE html>
 <html>
 <head>
     <meta charset='utf-8'>
     <meta name='viewport' content='width=device-width, initial-scale=1'>
     <title>CoolingControl Status</title>
+    <script>
+        (function () {
+            var theme = 'light';
+            try {
+                var stored = localStorage.getItem('coolingcontrol-theme');
+                if (stored === 'dark' || stored === 'light') theme = stored;
+            } catch (e) {}
+            document.documentElement.setAttribute('data-theme', theme);
+            document.documentElement.style.colorScheme = theme;
+        })();
+    </script>
     <script src='https://cdn.jsdelivr.net/npm/chart.js'></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
+        html { color-scheme: light; }
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f5f5f5; padding: 20px; }
         .container { max-width: 1400px; margin: 0 auto; background: white; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); overflow: hidden; }
         .header { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 30px; }
@@ -388,9 +398,31 @@ public partial class StatusServer : IHostedService, IDisposable
         .profile-bar { display: flex; flex-wrap: nowrap; gap: 8px; align-items: center; padding: 16px 30px 0; }
         .profile-buttons { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; min-width: 0; }
         .profile-bar a { flex: 0 0 auto; color: #667eea; font-family: inherit; font-size: 13px; font-weight: 600; text-decoration: none; white-space: nowrap; }
-        .profile-links { margin-left: auto; display: flex; gap: 12px; flex: 0 0 auto; }
+        .profile-links { margin-left: auto; display: flex; align-items: center; gap: 12px; flex: 0 0 auto; }
         .profile-btn { border: 1px solid #c5cdf5; background: white; color: #333; border-radius: 4px; padding: 4px 10px; font-family: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+        #theme-switch { border: 1px solid #c5cdf5; background: white; color: #333; border-radius: 4px; padding: 4px 10px; font-family: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
         .profile-btn.profile-active { background: #667eea; color: white; border-color: #667eea; }
+        .muted { color: #999; }
+        html[data-theme="dark"] { color-scheme: dark; }
+        html[data-theme="dark"] body { background: #12151a; color: #e6e8eb; }
+        html[data-theme="dark"] .container { background: #1c2128; box-shadow: 0 2px 8px rgba(0,0,0,0.45); }
+        html[data-theme="dark"] .section h2 { color: #e6e8eb; }
+        html[data-theme="dark"] .metric { background: #232a33; }
+        html[data-theme="dark"] .metric-label { color: #9aa3ad; }
+        html[data-theme="dark"] .metric-value { color: #e6e8eb; }
+        html[data-theme="dark"] .metric-unit { color: #9aa3ad; }
+        html[data-theme="dark"] .metric-rpm { color: #9aa3ad; }
+        html[data-theme="dark"] .chart-container { background: #232a33; border-color: #3d4654; }
+        html[data-theme="dark"] .chart-title { color: #e6e8eb; }
+        html[data-theme="dark"] .info { background: #1a2233; }
+        html[data-theme="dark"] .info-item-label { color: #9aa3ad; }
+        html[data-theme="dark"] .info-item-value { color: #e6e8eb; }
+        html[data-theme="dark"] .alerts { background: #3a1d1d; color: #fca5a5; border-color: #7f1d1d; }
+        html[data-theme="dark"] .profile-bar a { color: #a5b4fc; }
+        html[data-theme="dark"] .profile-btn { background: #1c2128; color: #e6e8eb; border-color: #3d4654; }
+        html[data-theme="dark"] #theme-switch { background: #1c2128; color: #e6e8eb; border-color: #3d4654; }
+        html[data-theme="dark"] .profile-btn.profile-active { background: #667eea; color: white; border-color: #667eea; }
+        html[data-theme="dark"] .muted { color: #9aa3ad; }
         @media (max-width: 768px) { .charts-grid { grid-template-columns: 1fr; } .chart-container { height: 200px; } }
     </style>
 </head>
@@ -405,10 +437,11 @@ public partial class StatusServer : IHostedService, IDisposable
             <div class='profile-links'>
                 <a href='/config'>Hardware config</a>
                 <a href='/script'>Control script</a>
+                <button type='button' id='theme-switch'>Dark</button>
             </div>
         </div>
         <div class='content' id='content'>
-            <p style='color:#999;'>Loading...</p>
+            <p class='muted'>Loading...</p>
         </div>
     </div>
 
@@ -495,7 +528,7 @@ public partial class StatusServer : IHostedService, IDisposable
                 return '<div class="metric"><div class="metric-label">' + escapeHtml(alias) + '</div><div class="metric-value">' + valueStr + '<span class="metric-unit">%</span>' + rpm + '</div></div>';
             }).join('');
 
-            metricsGrid.innerHTML = (sensorsHtml || '<p style="color:#999;">No sensors</p>') + (controlsHtml || '<p style="color:#999;">No controls</p>');
+            metricsGrid.innerHTML = (sensorsHtml || '<p class="muted">No sensors</p>') + (controlsHtml || '<p class="muted">No controls</p>');
 
             const lastUpdateEl = document.getElementById('last-update');
             if (lastUpdateEl) lastUpdateEl.textContent = new Date(data.lastUpdate).toLocaleTimeString();
@@ -548,11 +581,48 @@ public partial class StatusServer : IHostedService, IDisposable
             }
         }
 
+        function chartThemeColors() {
+            if (currentTheme() === 'dark')
+                return { tick: '#9aa3ad', grid: '#3d4654', limit: '#f87171' };
+            return { tick: '#666666', grid: 'rgba(0, 0, 0, 0.1)', limit: '#c53030' };
+        }
+
+        function themedScales(yOptions) {
+            const colors = chartThemeColors();
+            const y = yOptions || {};
+            y.ticks = { color: colors.tick };
+            y.grid = { color: colors.grid };
+            y.border = { color: colors.grid };
+            return {
+                x: { display: false, grid: { color: colors.grid } },
+                y: y
+            };
+        }
+
+        function restyleCharts() {
+            const colors = chartThemeColors();
+            Object.keys(charts).forEach(function (chartId) {
+                const chart = charts[chartId];
+                if (!chart || !chart.options || !chart.options.scales) return;
+                const y = chart.options.scales.y;
+                if (y) {
+                    if (y.ticks) y.ticks.color = colors.tick;
+                    if (y.grid) y.grid.color = colors.grid;
+                    if (y.border) y.border.color = colors.grid;
+                }
+                const x = chart.options.scales.x;
+                if (x && x.grid) x.grid.color = colors.grid;
+                if (chart.data.datasets.length > 1)
+                    chart.data.datasets[1].borderColor = colors.limit;
+                chart.update('none');
+            });
+        }
+
         function alertLimitDataset(history, limit) {
             return {
                 label: 'Alert max',
                 data: Array.from({length: history.length}, function () { return limit; }),
-                borderColor: '#c53030',
+                borderColor: chartThemeColors().limit,
                 borderDash: [4, 4],
                 borderWidth: 1,
                 tension: 0,
@@ -615,7 +685,7 @@ public partial class StatusServer : IHostedService, IDisposable
                             responsive: true,
                             maintainAspectRatio: false,
                             plugins: { legend: { display: false } },
-                            scales: { x: { display: false }, y: { beginAtZero: false } }
+                            scales: themedScales({ beginAtZero: false })
                         }
                     });
                     colorIndex++;
@@ -655,7 +725,7 @@ public partial class StatusServer : IHostedService, IDisposable
                             responsive: true,
                             maintainAspectRatio: false,
                             plugins: { legend: { display: false } },
-                            scales: { x: { display: false }, y: { min: 0, max: 100 } }
+                            scales: themedScales({ min: 0, max: 100 })
                         }
                     });
                     colorIndex++;
@@ -667,6 +737,28 @@ public partial class StatusServer : IHostedService, IDisposable
             const div = document.createElement('div');
             div.textContent = text;
             return div.innerHTML;
+        }
+
+        function currentTheme() {
+            return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+        }
+
+        function applyTheme(theme) {
+            document.documentElement.setAttribute('data-theme', theme);
+            document.documentElement.style.colorScheme = theme;
+            const button = document.getElementById('theme-switch');
+            if (button) button.textContent = theme === 'dark' ? 'Light' : 'Dark';
+        }
+
+        applyTheme(currentTheme());
+        const themeSwitch = document.getElementById('theme-switch');
+        if (themeSwitch) {
+            themeSwitch.addEventListener('click', function () {
+                const next = currentTheme() === 'dark' ? 'light' : 'dark';
+                applyTheme(next);
+                try { localStorage.setItem('coolingcontrol-theme', next); } catch (e) {}
+                restyleCharts();
+            });
         }
 
         document.addEventListener('click', function (event) {
@@ -681,7 +773,8 @@ public partial class StatusServer : IHostedService, IDisposable
 </body>
 </html>
 """;
-    }
+
+    private string GenerateHtml() => DashboardPageHtml;
 
     private static string FormatTimeSpan(TimeSpan ts)
     {

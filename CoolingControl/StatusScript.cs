@@ -404,7 +404,19 @@ public partial class StatusServer
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <title>CoolingControl control script</title>
+            <script>
+                (function () {
+                    var theme = 'light';
+                    try {
+                        var stored = localStorage.getItem('coolingcontrol-theme');
+                        if (stored === 'dark' || stored === 'light') theme = stored;
+                    } catch (e) {}
+                    document.documentElement.setAttribute('data-theme', theme);
+                    document.documentElement.style.colorScheme = theme;
+                })();
+            </script>
             <style>
+                html { color-scheme: light; }
                 body { font-family: 'Segoe UI', sans-serif; background: #f0f2f5; margin: 0; color: #333; }
                 .container { max-width: 1400px; margin: 0 auto; padding: 20px; }
                 a { color: #4c51bf; }
@@ -432,6 +444,7 @@ public partial class StatusServer
                 .tok-host { color: #0f5f8a; font-weight: 600; }
                 .tok-library { color: #0f766e; }
                 button { margin: 12px 6px 0 0; }
+                #theme-switch { margin: 0 0 0 8px; }
                 .message { margin-top: 12px; font-weight: 600; white-space: pre-wrap; }
                 .state { margin-top: 8px; }
                 .curves { margin-top: 20px; padding: 14px; background: #fff; border: 1px solid #c5cad3; }
@@ -448,11 +461,40 @@ public partial class StatusServer
                 #curve-chart { display: block; width: 100%; height: 280px; background: #fbfcfe; border: 1px solid #d5dae2; cursor: crosshair; }
                 #curve-point-readout { margin: 8px 0 0; min-height: 1.25em; color: #333; font-variant-numeric: tabular-nums; }
                 .curves tr.curve-point-active td { background: #eef2ff; }
+                html[data-theme="dark"] { color-scheme: dark; }
+                html[data-theme="dark"] body { background: #12151a; color: #e6e8eb; }
+                html[data-theme="dark"] a { color: #a5b4fc; }
+                html[data-theme="dark"] .note { color: #9aa3ad; }
+                html[data-theme="dark"] .path, html[data-theme="dark"] .state, html[data-theme="dark"] .message { color: #e6e8eb; }
+                html[data-theme="dark"] .editor { border-color: #3d4654; background: #1c2128; }
+                html[data-theme="dark"] .gutter { background: #161b22; color: #9aa3ad; border-right-color: #3d4654; }
+                html[data-theme="dark"] .gutter .ln.error { background: #5c2424; color: #fca5a5; }
+                html[data-theme="dark"] .highlight { color: #e6e8eb; background: #1c2128; }
+                html[data-theme="dark"] #script-text { caret-color: #e6e8eb; }
+                html[data-theme="dark"] #script-text::selection { background: rgba(139, 147, 255, 0.35); color: transparent; }
+                html[data-theme="dark"] #script-text::-moz-selection { background: rgba(139, 147, 255, 0.35); color: transparent; }
+                html[data-theme="dark"] .editor.plain #script-text { color: #e6e8eb; background: #1c2128; border-color: #3d4654; caret-color: #e6e8eb; }
+                html[data-theme="dark"] .tok-comment { color: #86c57a; }
+                html[data-theme="dark"] .tok-string { color: #e8a87c; }
+                html[data-theme="dark"] .tok-number { color: #79b8ff; }
+                html[data-theme="dark"] .tok-keyword { color: #c4b5fd; }
+                html[data-theme="dark"] .tok-operator { color: #c5cdd6; }
+                html[data-theme="dark"] .tok-host { color: #7dd3fc; }
+                html[data-theme="dark"] .tok-library { color: #5eead4; }
+                html[data-theme="dark"] button { background: #232a33; color: #e6e8eb; border: 1px solid #3d4654; }
+                html[data-theme="dark"] button:disabled { opacity: 0.55; }
+                html[data-theme="dark"] .curves { background: #1c2128; border-color: #3d4654; }
+                html[data-theme="dark"] .curves th, html[data-theme="dark"] .curves td { border-color: #3d4654; }
+                html[data-theme="dark"] .curves input { background: #12151a; color: #e6e8eb; border: 1px solid #3d4654; }
+                html[data-theme="dark"] .curve-uneditable { color: #fca5a5; }
+                html[data-theme="dark"] #curve-chart { background: #1c2128; border-color: #3d4654; }
+                html[data-theme="dark"] #curve-point-readout { color: #e6e8eb; }
+                html[data-theme="dark"] .curves tr.curve-point-active td { background: #2a3150; }
             </style>
         </head>
         <body>
             <div class="container">
-                <p><a href="/">Status</a> · <a href="/config">Hardware config</a></p>
+                <p><a href="/">Status</a> · <a href="/config">Hardware config</a> <button type="button" id="theme-switch">Dark</button></p>
                 <h1>Control script</h1>
                 <p class="note">Save writes the file named by ScriptPath. The running service keeps the previously loaded script until Reload succeeds. A script reload keeps the last fan duties until the new script loads. Control pauses while the script loads.</p>
                 <p class="path" id="script-path"></p>
@@ -1136,8 +1178,14 @@ public partial class StatusServer
                     const plotRight = width - pad.right;
                     const plotTop = pad.top;
                     const plotBottom = height - pad.bottom;
+                    const darkChart = currentTheme() === 'dark';
+                    const chartAxis = darkChart ? '#6d7684' : '#c5cad3';
+                    const chartLine = darkChart ? '#9aa3ff' : '#4c51bf';
+                    const chartGuide = darkChart ? '#7a8490' : '#b0b8c4';
+                    const chartActiveStroke = darkChart ? '#e6e8eb' : '#1f2933';
 
                     ctx.strokeStyle = '#e4e8ee';
+                    if (darkChart) ctx.strokeStyle = '#3d4654';
                     ctx.lineWidth = 1;
                     xTicks.forEach(function (value) {
                         const x = xOf(value);
@@ -1154,7 +1202,7 @@ public partial class StatusServer
                         ctx.stroke();
                     });
 
-                    ctx.strokeStyle = '#c5cad3';
+                    ctx.strokeStyle = chartAxis;
                     ctx.beginPath();
                     ctx.moveTo(plotLeft, plotTop);
                     ctx.lineTo(plotLeft, plotBottom);
@@ -1176,6 +1224,7 @@ public partial class StatusServer
                     });
 
                     ctx.fillStyle = '#5b6470';
+                    if (darkChart) ctx.fillStyle = '#9aa3ad';
                     ctx.font = titleFont;
                     ctx.textAlign = 'center';
                     ctx.textBaseline = 'alphabetic';
@@ -1187,6 +1236,7 @@ public partial class StatusServer
                     ctx.restore();
 
                     ctx.fillStyle = '#333';
+                    if (darkChart) ctx.fillStyle = '#e6e8eb';
                     ctx.font = tickFont;
                     ctx.textBaseline = 'top';
                     const xLabels = keepFittedLabels(xTicks, function (a, b) {
@@ -1222,7 +1272,7 @@ public partial class StatusServer
                         ctx.fillText(String(value), plotLeft - tickMark - 6, yOf(value));
                     });
 
-                    ctx.strokeStyle = '#4c51bf';
+                    ctx.strokeStyle = chartLine;
                     ctx.lineWidth = 2;
                     ctx.beginPath();
                     ctx.moveTo(xOf(minX), yOf(points[0].controlValue));
@@ -1245,7 +1295,7 @@ public partial class StatusServer
 
                     chartHitPoints.forEach(function (point) {
                         const active = point.index === activeIndex;
-                        ctx.strokeStyle = active ? '#4c51bf' : '#b0b8c4';
+                        ctx.strokeStyle = active ? chartLine : chartGuide;
                         ctx.lineWidth = active ? 1.5 : 1;
                         ctx.setLineDash(active ? [] : [3, 3]);
                         ctx.beginPath();
@@ -1261,10 +1311,10 @@ public partial class StatusServer
                         const active = point.index === activeIndex;
                         ctx.beginPath();
                         ctx.arc(point.x, point.y, active ? 6 : 4, 0, Math.PI * 2);
-                        ctx.fillStyle = '#4c51bf';
+                        ctx.fillStyle = chartLine;
                         ctx.fill();
                         if (active) {
-                            ctx.strokeStyle = '#1f2933';
+                            ctx.strokeStyle = chartActiveStroke;
                             ctx.lineWidth = 2;
                             ctx.stroke();
                         }
@@ -1605,6 +1655,28 @@ public partial class StatusServer
                 document.getElementById('insert-curve-table').addEventListener('click', function () {
                     insertCurveTable();
                 });
+
+                function currentTheme() {
+                    return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+                }
+
+                function applyTheme(theme) {
+                    document.documentElement.setAttribute('data-theme', theme);
+                    document.documentElement.style.colorScheme = theme;
+                    const button = document.getElementById('theme-switch');
+                    if (button) button.textContent = theme === 'dark' ? 'Light' : 'Dark';
+                }
+
+                applyTheme(currentTheme());
+                const themeSwitch = document.getElementById('theme-switch');
+                if (themeSwitch) {
+                    themeSwitch.addEventListener('click', function () {
+                        const next = currentTheme() === 'dark' ? 'light' : 'dark';
+                        applyTheme(next);
+                        try { localStorage.setItem('coolingcontrol-theme', next); } catch (e) {}
+                        drawCurveChart();
+                    });
+                }
 
                 refreshEditor();
                 loadScript().then(watchReload);
