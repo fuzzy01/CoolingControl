@@ -351,9 +351,7 @@ public partial class StatusServer : IHostedService, IDisposable
         response.Close();
     }
 
-    private string GenerateHtml()
-    {
-        return """
+    internal const string DashboardPageHtml = """
 <!DOCTYPE html>
 <html>
 <head>
@@ -775,7 +773,8 @@ public partial class StatusServer : IHostedService, IDisposable
 </body>
 </html>
 """;
-    }
+
+    private string GenerateHtml() => DashboardPageHtml;
 
     private static string FormatTimeSpan(TimeSpan ts)
     {

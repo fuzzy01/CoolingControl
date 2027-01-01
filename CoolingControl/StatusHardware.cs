@@ -453,7 +453,7 @@ public partial class StatusServer
         response.Close();
     }
 
-    private const string HardwarePageHtml = """
+    internal const string HardwarePageHtml = """
         <!DOCTYPE html>
         <html lang="en">
         <head>

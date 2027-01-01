@@ -77,6 +77,10 @@ public class ScriptPageTests
         Assert.Contains("ctx.strokeStyle = '#e4e8ee';", html);
         Assert.Contains("ctx.fillStyle = '#5b6470';", html);
         Assert.Contains("ctx.fillStyle = '#333';", html);
+        Assert.Contains("if (darkChart) ctx.strokeStyle = '#3d4654';", html);
+        Assert.Contains("if (darkChart) ctx.fillStyle = '#9aa3ad';", html);
+        Assert.Contains("if (darkChart) ctx.fillStyle = '#e6e8eb';", html);
+        Assert.Contains("const chartAxis = darkChart ? '#6d7684' : '#c5cad3';", html);
         Assert.Contains("ctx.fillText('sensor_value'", html);
         Assert.Contains("ctx.fillText('control_value'", html);
         Assert.Contains("ctx.lineTo(point.x, plotBottom);", html);
