@@ -983,12 +983,18 @@ public partial class StatusServer
                     const ctx = canvas.getContext('2d');
                     const width = canvas.clientWidth || canvas.width;
                     const height = canvas.clientHeight || canvas.height;
-                    if (canvas.width !== width) canvas.width = width;
-                    if (canvas.height !== height) canvas.height = height;
+                    const ratio = window.devicePixelRatio || 1;
+                    const bufferWidth = Math.max(1, Math.round(width * ratio));
+                    const bufferHeight = Math.max(1, Math.round(height * ratio));
+                    if (canvas.width !== bufferWidth) canvas.width = bufferWidth;
+                    if (canvas.height !== bufferHeight) canvas.height = bufferHeight;
+                    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
                     ctx.clearRect(0, 0, width, height);
                     if (!points) return;
 
-                    const pad = { left: 48, right: 16, top: 16, bottom: 36 };
+                    const titleFont = '16px Segoe UI, sans-serif';
+                    const tickFont = '14px Segoe UI, sans-serif';
+                    const tickMark = 6;
                     let minX = points[0].sensorValue;
                     let maxX = points[points.length - 1].sensorValue;
                     let minY = points[0].controlValue;
@@ -1009,39 +1015,139 @@ public partial class StatusServer
                     minY -= allNonNegative && minY === 0 ? 0 : yPad;
                     maxY += yPad;
 
+                    const xTicks = [];
+                    points.forEach(function (point) {
+                        if (xTicks.indexOf(point.sensorValue) < 0) xTicks.push(point.sensorValue);
+                    });
+                    const yTicks = [];
+                    function addYTick(value) {
+                        if (yTicks.indexOf(value) < 0) yTicks.push(value);
+                    }
+                    if (allNonNegative) addYTick(0);
+                    points.forEach(function (point) { addYTick(point.controlValue); });
+                    yTicks.sort(function (a, b) { return a - b; });
+
+                    ctx.font = tickFont;
+                    let longestYTick = 0;
+                    yTicks.forEach(function (value) {
+                        longestYTick = Math.max(longestYTick, ctx.measureText(String(value)).width);
+                    });
+                    const lastXWidth = ctx.measureText(String(xTicks[xTicks.length - 1])).width;
+                    const pad = {
+                        left: Math.ceil(10 + 16 + 8 + longestYTick + 8 + tickMark),
+                        right: Math.max(16, Math.ceil(lastXWidth / 2) + 8),
+                        top: 18,
+                        bottom: tickMark + 6 + 16 + 8 + 16 + 8
+                    };
+                    if (pad.left + pad.right > width - 40)
+                        pad.right = Math.max(8, width - pad.left - 40);
+
                     function xOf(value) {
                         return pad.left + (value - minX) / (maxX - minX) * (width - pad.left - pad.right);
                     }
                     function yOf(value) {
                         return height - pad.bottom - (value - minY) / (maxY - minY) * (height - pad.top - pad.bottom);
                     }
+                    function keepFittedLabels(ticks, overlaps) {
+                        if (ticks.length <= 2) return ticks.slice();
+                        const kept = [ticks[0]];
+                        for (let i = 1; i < ticks.length - 1; i++) {
+                            if (!overlaps(ticks[i], kept[kept.length - 1]) && !overlaps(ticks[i], ticks[ticks.length - 1]))
+                                kept.push(ticks[i]);
+                        }
+                        kept.push(ticks[ticks.length - 1]);
+                        return kept;
+                    }
+
+                    const plotLeft = pad.left;
+                    const plotRight = width - pad.right;
+                    const plotTop = pad.top;
+                    const plotBottom = height - pad.bottom;
+
+                    ctx.strokeStyle = '#e4e8ee';
+                    ctx.lineWidth = 1;
+                    xTicks.forEach(function (value) {
+                        const x = xOf(value);
+                        ctx.beginPath();
+                        ctx.moveTo(x, plotTop);
+                        ctx.lineTo(x, plotBottom);
+                        ctx.stroke();
+                    });
+                    yTicks.forEach(function (value) {
+                        const y = yOf(value);
+                        ctx.beginPath();
+                        ctx.moveTo(plotLeft, y);
+                        ctx.lineTo(plotRight, y);
+                        ctx.stroke();
+                    });
 
                     ctx.strokeStyle = '#c5cad3';
-                    ctx.lineWidth = 1;
                     ctx.beginPath();
-                    ctx.moveTo(pad.left, pad.top);
-                    ctx.lineTo(pad.left, height - pad.bottom);
-                    ctx.lineTo(width - pad.right, height - pad.bottom);
+                    ctx.moveTo(plotLeft, plotTop);
+                    ctx.lineTo(plotLeft, plotBottom);
+                    ctx.lineTo(plotRight, plotBottom);
                     ctx.stroke();
+                    xTicks.forEach(function (value) {
+                        const x = xOf(value);
+                        ctx.beginPath();
+                        ctx.moveTo(x, plotBottom);
+                        ctx.lineTo(x, plotBottom + tickMark);
+                        ctx.stroke();
+                    });
+                    yTicks.forEach(function (value) {
+                        const y = yOf(value);
+                        ctx.beginPath();
+                        ctx.moveTo(plotLeft - tickMark, y);
+                        ctx.lineTo(plotLeft, y);
+                        ctx.stroke();
+                    });
 
                     ctx.fillStyle = '#5b6470';
-                    ctx.font = '12px Segoe UI, sans-serif';
+                    ctx.font = titleFont;
                     ctx.textAlign = 'center';
-                    ctx.fillText('sensor_value', (pad.left + width - pad.right) / 2, height - 10);
+                    ctx.textBaseline = 'alphabetic';
+                    ctx.fillText('sensor_value', (plotLeft + plotRight) / 2, height - 8);
                     ctx.save();
-                    ctx.translate(14, (pad.top + height - pad.bottom) / 2);
+                    ctx.translate(12, (plotTop + plotBottom) / 2);
                     ctx.rotate(-Math.PI / 2);
                     ctx.fillText('control_value', 0, 0);
                     ctx.restore();
 
                     ctx.fillStyle = '#333';
+                    ctx.font = tickFont;
+                    ctx.textBaseline = 'top';
+                    const xLabels = keepFittedLabels(xTicks, function (a, b) {
+                        const gap = 8;
+                        return Math.abs(xOf(a) - xOf(b)) < (ctx.measureText(String(a)).width + ctx.measureText(String(b)).width) / 2 + gap;
+                    });
+                    xLabels.forEach(function (value, index) {
+                        const text = String(value);
+                        const textWidth = ctx.measureText(text).width;
+                        let x = xOf(value);
+                        ctx.textAlign = 'center';
+                        if (index === 0) {
+                            x = Math.max(plotLeft, x);
+                            if (x - textWidth / 2 < 4) {
+                                ctx.textAlign = 'left';
+                                x = Math.max(4, plotLeft - 2);
+                            }
+                        } else if (index === xLabels.length - 1) {
+                            x = Math.min(plotRight, x);
+                            if (x + textWidth / 2 > width - 4) {
+                                ctx.textAlign = 'right';
+                                x = Math.min(width - 4, plotRight + 2);
+                            }
+                        }
+                        ctx.fillText(text, x, plotBottom + tickMark + 4);
+                    });
                     ctx.textAlign = 'right';
-                    ctx.fillText(String(points[0].sensorValue), xOf(points[0].sensorValue), height - pad.bottom + 14);
-                    ctx.textAlign = 'left';
-                    ctx.fillText(String(points[points.length - 1].sensorValue), xOf(points[points.length - 1].sensorValue) + 4, height - pad.bottom + 14);
-                    ctx.textAlign = 'right';
-                    ctx.fillText(String(minY === 0 && allNonNegative ? 0 : points.reduce(function (best, point) { return point.controlValue < best ? point.controlValue : best; }, points[0].controlValue)), pad.left - 6, yOf(allNonNegative ? 0 : minY) + 4);
-                    ctx.fillText(String(points.reduce(function (best, point) { return point.controlValue > best ? point.controlValue : best; }, points[0].controlValue)), pad.left - 6, yOf(points.reduce(function (best, point) { return point.controlValue > best ? point.controlValue : best; }, points[0].controlValue)) + 4);
+                    ctx.textBaseline = 'middle';
+                    const yLabels = keepFittedLabels(yTicks, function (a, b) {
+                        return Math.abs(yOf(a) - yOf(b)) < 16;
+                    });
+                    yLabels.forEach(function (value) {
+                        ctx.fillText(String(value), plotLeft - tickMark - 6, yOf(value));
+                    });
 
                     ctx.strokeStyle = '#4c51bf';
                     ctx.lineWidth = 2;
