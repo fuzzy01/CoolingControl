@@ -445,7 +445,9 @@ public partial class StatusServer
                 .curve-edit-row { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; margin-top: 8px; }
                 .curve-edit-main { flex: 1 1 420px; min-width: 0; }
                 .curve-chart-wrap { flex: 1 1 320px; min-width: 260px; }
-                #curve-chart { display: block; width: 100%; height: 280px; background: #fbfcfe; border: 1px solid #d5dae2; }
+                #curve-chart { display: block; width: 100%; height: 280px; background: #fbfcfe; border: 1px solid #d5dae2; cursor: crosshair; }
+                #curve-point-readout { margin: 8px 0 0; min-height: 1.25em; color: #333; font-variant-numeric: tabular-nums; }
+                .curves tr.curve-point-active td { background: #eef2ff; }
             </style>
         </head>
         <body>
@@ -470,6 +472,7 @@ public partial class StatusServer
                         <button id="insert-starter" type="button">Insert starter curve</button>
                     </div>
                     <div class="curve-list" id="curve-list"></div>
+                    <button id="insert-curve-table" type="button" hidden>Insert curve table</button>
                     <div id="curve-uneditable" class="curve-uneditable"></div>
                     <div id="curve-editor" hidden>
                         <p id="curve-title"></p>
@@ -485,6 +488,7 @@ public partial class StatusServer
                             </div>
                             <div class="curve-chart-wrap">
                                 <canvas id="curve-chart" width="420" height="280" aria-label="Selected curve"></canvas>
+                                <p id="curve-point-readout" class="curve-point-readout" aria-live="polite"></p>
                             </div>
                         </div>
                     </div>
@@ -896,7 +900,59 @@ public partial class StatusServer
                 let selectedCurve = null;
                 let editedPoints = [];
                 let lastChartPoints = null;
+                let hoveredPointIndex = null;
+                let focusedPointIndex = null;
+                let chartHitPoints = [];
                 const starterCurve = 'local starter_curve = {\n    { sensor_value = 30, control_value = 20 },\n    { sensor_value = 80, control_value = 100 }\n}\n';
+                const pointHitRadius = 12;
+
+                function activeChartPointIndex() {
+                    if (hoveredPointIndex !== null) return hoveredPointIndex;
+                    return focusedPointIndex;
+                }
+
+                function formatPointReadout(index, point) {
+                    return 'Point ' + (index + 1) + ': sensor_value ' + point.sensorValue + ', control_value ' + point.controlValue;
+                }
+
+                function updatePointReadout(points) {
+                    const readout = document.getElementById('curve-point-readout');
+                    if (!readout) return;
+                    const index = activeChartPointIndex();
+                    if (index === null || !points || !points[index]) {
+                        readout.textContent = '';
+                        return;
+                    }
+                    readout.textContent = formatPointReadout(index, points[index]);
+                }
+
+                function highlightPointRow(index) {
+                    const rows = document.querySelectorAll('#curve-points tr');
+                    rows.forEach(function (row, rowIndex) {
+                        row.classList.toggle('curve-point-active', index !== null && rowIndex === index);
+                    });
+                }
+
+                function nearestChartPoint(x, y) {
+                    let best = null;
+                    let bestDist = pointHitRadius;
+                    chartHitPoints.forEach(function (point) {
+                        const dx = point.x - x;
+                        const dy = point.y - y;
+                        const dist = Math.sqrt(dx * dx + dy * dy);
+                        if (dist <= bestDist) {
+                            bestDist = dist;
+                            best = point.index;
+                        }
+                    });
+                    return best;
+                }
+
+                function canvasPointFromEvent(event) {
+                    const canvas = document.getElementById('curve-chart');
+                    const rect = canvas.getBoundingClientRect();
+                    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+                }
 
                 function curveLabel(curve) {
                     const name = curve.name || 'curve';
@@ -907,6 +963,7 @@ public partial class StatusServer
                     const editable = scannedCurves.filter(function (curve) { return curve.editable; });
                     const blocked = scannedCurves.filter(function (curve) { return !curve.editable; });
                     document.getElementById('curve-empty').hidden = editable.length > 0;
+                    document.getElementById('insert-curve-table').hidden = editable.length === 0;
                     document.getElementById('curve-list').innerHTML = editable.map(function (curve, index) {
                         return '<button type="button" data-curve-index="' + index + '">' + escapeHtml(curveLabel(curve)) + '</button>';
                     }).join('');
@@ -920,6 +977,10 @@ public partial class StatusServer
                         if (!still) {
                             selectedCurve = null;
                             lastChartPoints = null;
+                            hoveredPointIndex = null;
+                            focusedPointIndex = null;
+                            chartHitPoints = [];
+                            updatePointReadout(null);
                             document.getElementById('curve-editor').hidden = true;
                         } else {
                             drawCurveChart();
@@ -945,6 +1006,9 @@ public partial class StatusServer
                         return { sensorValue: point.sensorValue, controlValue: point.controlValue, comment: point.comment || '' };
                     });
                     lastChartPoints = null;
+                    hoveredPointIndex = null;
+                    focusedPointIndex = null;
+                    chartHitPoints = [];
                     document.getElementById('curve-title').textContent = curveLabel(curve);
                     document.getElementById('curve-editor').hidden = false;
                     renderPointEditor();
@@ -983,12 +1047,27 @@ public partial class StatusServer
                     const ctx = canvas.getContext('2d');
                     const width = canvas.clientWidth || canvas.width;
                     const height = canvas.clientHeight || canvas.height;
-                    if (canvas.width !== width) canvas.width = width;
-                    if (canvas.height !== height) canvas.height = height;
+                    const ratio = window.devicePixelRatio || 1;
+                    const bufferWidth = Math.max(1, Math.round(width * ratio));
+                    const bufferHeight = Math.max(1, Math.round(height * ratio));
+                    if (canvas.width !== bufferWidth) canvas.width = bufferWidth;
+                    if (canvas.height !== bufferHeight) canvas.height = bufferHeight;
+                    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
                     ctx.clearRect(0, 0, width, height);
-                    if (!points) return;
+                    if (!points) {
+                        chartHitPoints = [];
+                        updatePointReadout(null);
+                        highlightPointRow(null);
+                        return;
+                    }
+                    if (hoveredPointIndex !== null && hoveredPointIndex >= points.length)
+                        hoveredPointIndex = null;
+                    if (focusedPointIndex !== null && focusedPointIndex >= points.length)
+                        focusedPointIndex = null;
 
-                    const pad = { left: 48, right: 16, top: 16, bottom: 36 };
+                    const titleFont = '16px Segoe UI, sans-serif';
+                    const tickFont = '14px Segoe UI, sans-serif';
+                    const tickMark = 6;
                     let minX = points[0].sensorValue;
                     let maxX = points[points.length - 1].sensorValue;
                     let minY = points[0].controlValue;
@@ -1009,39 +1088,139 @@ public partial class StatusServer
                     minY -= allNonNegative && minY === 0 ? 0 : yPad;
                     maxY += yPad;
 
+                    const xTicks = [];
+                    points.forEach(function (point) {
+                        if (xTicks.indexOf(point.sensorValue) < 0) xTicks.push(point.sensorValue);
+                    });
+                    const yTicks = [];
+                    function addYTick(value) {
+                        if (yTicks.indexOf(value) < 0) yTicks.push(value);
+                    }
+                    if (allNonNegative) addYTick(0);
+                    points.forEach(function (point) { addYTick(point.controlValue); });
+                    yTicks.sort(function (a, b) { return a - b; });
+
+                    ctx.font = tickFont;
+                    let longestYTick = 0;
+                    yTicks.forEach(function (value) {
+                        longestYTick = Math.max(longestYTick, ctx.measureText(String(value)).width);
+                    });
+                    const lastXWidth = ctx.measureText(String(xTicks[xTicks.length - 1])).width;
+                    const pad = {
+                        left: Math.ceil(10 + 16 + 8 + longestYTick + 8 + tickMark),
+                        right: Math.max(16, Math.ceil(lastXWidth / 2) + 8),
+                        top: 18,
+                        bottom: tickMark + 6 + 16 + 8 + 16 + 8
+                    };
+                    if (pad.left + pad.right > width - 40)
+                        pad.right = Math.max(8, width - pad.left - 40);
+
                     function xOf(value) {
                         return pad.left + (value - minX) / (maxX - minX) * (width - pad.left - pad.right);
                     }
                     function yOf(value) {
                         return height - pad.bottom - (value - minY) / (maxY - minY) * (height - pad.top - pad.bottom);
                     }
+                    function keepFittedLabels(ticks, overlaps) {
+                        if (ticks.length <= 2) return ticks.slice();
+                        const kept = [ticks[0]];
+                        for (let i = 1; i < ticks.length - 1; i++) {
+                            if (!overlaps(ticks[i], kept[kept.length - 1]) && !overlaps(ticks[i], ticks[ticks.length - 1]))
+                                kept.push(ticks[i]);
+                        }
+                        kept.push(ticks[ticks.length - 1]);
+                        return kept;
+                    }
+
+                    const plotLeft = pad.left;
+                    const plotRight = width - pad.right;
+                    const plotTop = pad.top;
+                    const plotBottom = height - pad.bottom;
+
+                    ctx.strokeStyle = '#e4e8ee';
+                    ctx.lineWidth = 1;
+                    xTicks.forEach(function (value) {
+                        const x = xOf(value);
+                        ctx.beginPath();
+                        ctx.moveTo(x, plotTop);
+                        ctx.lineTo(x, plotBottom);
+                        ctx.stroke();
+                    });
+                    yTicks.forEach(function (value) {
+                        const y = yOf(value);
+                        ctx.beginPath();
+                        ctx.moveTo(plotLeft, y);
+                        ctx.lineTo(plotRight, y);
+                        ctx.stroke();
+                    });
 
                     ctx.strokeStyle = '#c5cad3';
-                    ctx.lineWidth = 1;
                     ctx.beginPath();
-                    ctx.moveTo(pad.left, pad.top);
-                    ctx.lineTo(pad.left, height - pad.bottom);
-                    ctx.lineTo(width - pad.right, height - pad.bottom);
+                    ctx.moveTo(plotLeft, plotTop);
+                    ctx.lineTo(plotLeft, plotBottom);
+                    ctx.lineTo(plotRight, plotBottom);
                     ctx.stroke();
+                    xTicks.forEach(function (value) {
+                        const x = xOf(value);
+                        ctx.beginPath();
+                        ctx.moveTo(x, plotBottom);
+                        ctx.lineTo(x, plotBottom + tickMark);
+                        ctx.stroke();
+                    });
+                    yTicks.forEach(function (value) {
+                        const y = yOf(value);
+                        ctx.beginPath();
+                        ctx.moveTo(plotLeft - tickMark, y);
+                        ctx.lineTo(plotLeft, y);
+                        ctx.stroke();
+                    });
 
                     ctx.fillStyle = '#5b6470';
-                    ctx.font = '12px Segoe UI, sans-serif';
+                    ctx.font = titleFont;
                     ctx.textAlign = 'center';
-                    ctx.fillText('sensor_value', (pad.left + width - pad.right) / 2, height - 10);
+                    ctx.textBaseline = 'alphabetic';
+                    ctx.fillText('sensor_value', (plotLeft + plotRight) / 2, height - 8);
                     ctx.save();
-                    ctx.translate(14, (pad.top + height - pad.bottom) / 2);
+                    ctx.translate(12, (plotTop + plotBottom) / 2);
                     ctx.rotate(-Math.PI / 2);
                     ctx.fillText('control_value', 0, 0);
                     ctx.restore();
 
                     ctx.fillStyle = '#333';
+                    ctx.font = tickFont;
+                    ctx.textBaseline = 'top';
+                    const xLabels = keepFittedLabels(xTicks, function (a, b) {
+                        const gap = 8;
+                        return Math.abs(xOf(a) - xOf(b)) < (ctx.measureText(String(a)).width + ctx.measureText(String(b)).width) / 2 + gap;
+                    });
+                    xLabels.forEach(function (value, index) {
+                        const text = String(value);
+                        const textWidth = ctx.measureText(text).width;
+                        let x = xOf(value);
+                        ctx.textAlign = 'center';
+                        if (index === 0) {
+                            x = Math.max(plotLeft, x);
+                            if (x - textWidth / 2 < 4) {
+                                ctx.textAlign = 'left';
+                                x = Math.max(4, plotLeft - 2);
+                            }
+                        } else if (index === xLabels.length - 1) {
+                            x = Math.min(plotRight, x);
+                            if (x + textWidth / 2 > width - 4) {
+                                ctx.textAlign = 'right';
+                                x = Math.min(width - 4, plotRight + 2);
+                            }
+                        }
+                        ctx.fillText(text, x, plotBottom + tickMark + 4);
+                    });
                     ctx.textAlign = 'right';
-                    ctx.fillText(String(points[0].sensorValue), xOf(points[0].sensorValue), height - pad.bottom + 14);
-                    ctx.textAlign = 'left';
-                    ctx.fillText(String(points[points.length - 1].sensorValue), xOf(points[points.length - 1].sensorValue) + 4, height - pad.bottom + 14);
-                    ctx.textAlign = 'right';
-                    ctx.fillText(String(minY === 0 && allNonNegative ? 0 : points.reduce(function (best, point) { return point.controlValue < best ? point.controlValue : best; }, points[0].controlValue)), pad.left - 6, yOf(allNonNegative ? 0 : minY) + 4);
-                    ctx.fillText(String(points.reduce(function (best, point) { return point.controlValue > best ? point.controlValue : best; }, points[0].controlValue)), pad.left - 6, yOf(points.reduce(function (best, point) { return point.controlValue > best ? point.controlValue : best; }, points[0].controlValue)) + 4);
+                    ctx.textBaseline = 'middle';
+                    const yLabels = keepFittedLabels(yTicks, function (a, b) {
+                        return Math.abs(yOf(a) - yOf(b)) < 16;
+                    });
+                    yLabels.forEach(function (value) {
+                        ctx.fillText(String(value), plotLeft - tickMark - 6, yOf(value));
+                    });
 
                     ctx.strokeStyle = '#4c51bf';
                     ctx.lineWidth = 2;
@@ -1053,12 +1232,117 @@ public partial class StatusServer
                     ctx.lineTo(xOf(maxX), yOf(points[points.length - 1].controlValue));
                     ctx.stroke();
 
-                    ctx.fillStyle = '#4c51bf';
-                    points.forEach(function (point) {
-                        ctx.beginPath();
-                        ctx.arc(xOf(point.sensorValue), yOf(point.controlValue), 4, 0, Math.PI * 2);
-                        ctx.fill();
+                    const activeIndex = activeChartPointIndex();
+                    chartHitPoints = points.map(function (point, index) {
+                        return {
+                            index: index,
+                            x: xOf(point.sensorValue),
+                            y: yOf(point.controlValue),
+                            sensorValue: point.sensorValue,
+                            controlValue: point.controlValue
+                        };
                     });
+
+                    chartHitPoints.forEach(function (point) {
+                        const active = point.index === activeIndex;
+                        ctx.strokeStyle = active ? '#4c51bf' : '#b0b8c4';
+                        ctx.lineWidth = active ? 1.5 : 1;
+                        ctx.setLineDash(active ? [] : [3, 3]);
+                        ctx.beginPath();
+                        ctx.moveTo(point.x, point.y);
+                        ctx.lineTo(point.x, plotBottom);
+                        ctx.moveTo(point.x, point.y);
+                        ctx.lineTo(plotLeft, point.y);
+                        ctx.stroke();
+                    });
+                    ctx.setLineDash([]);
+
+                    chartHitPoints.forEach(function (point) {
+                        const active = point.index === activeIndex;
+                        ctx.beginPath();
+                        ctx.arc(point.x, point.y, active ? 6 : 4, 0, Math.PI * 2);
+                        ctx.fillStyle = '#4c51bf';
+                        ctx.fill();
+                        if (active) {
+                            ctx.strokeStyle = '#1f2933';
+                            ctx.lineWidth = 2;
+                            ctx.stroke();
+                        }
+                    });
+
+                    const labelFont = '12px Segoe UI, sans-serif';
+                    ctx.font = labelFont;
+                    ctx.fillStyle = '#333';
+                    const placedLabels = [];
+                    function labelBox(text, x, y, align, baseline) {
+                        const textWidth = ctx.measureText(text).width;
+                        const textHeight = 12;
+                        let left = x;
+                        if (align === 'center') left = x - textWidth / 2;
+                        else if (align === 'right') left = x - textWidth;
+                        let top = y;
+                        if (baseline === 'middle') top = y - textHeight / 2;
+                        else if (baseline === 'bottom') top = y - textHeight;
+                        return { x: left, y: top, w: textWidth, h: textHeight };
+                    }
+                    function boxesOverlap(a, b, gap) {
+                        return a.x < b.x + b.w + gap && a.x + a.w + gap > b.x && a.y < b.y + b.h + gap && a.y + a.h + gap > b.y;
+                    }
+                    function boxInsidePlot(box) {
+                        return box.x >= plotLeft + 2 && box.x + box.w <= plotRight - 2 &&
+                            box.y >= plotTop + 2 && box.y + box.h <= plotBottom - 2;
+                    }
+                    function tryPlaceLabel(point, force) {
+                        const text = String(point.sensorValue) + ', ' + String(point.controlValue);
+                        const candidates = [
+                            { x: point.x + 8, y: point.y - 8, align: 'left', baseline: 'bottom' },
+                            { x: point.x - 8, y: point.y - 8, align: 'right', baseline: 'bottom' },
+                            { x: point.x + 8, y: point.y + 8, align: 'left', baseline: 'top' },
+                            { x: point.x - 8, y: point.y + 8, align: 'right', baseline: 'top' },
+                            { x: point.x, y: point.y - 10, align: 'center', baseline: 'bottom' },
+                            { x: point.x, y: point.y + 10, align: 'center', baseline: 'top' }
+                        ];
+                        for (let i = 0; i < candidates.length; i++) {
+                            const candidate = candidates[i];
+                            const box = labelBox(text, candidate.x, candidate.y, candidate.align, candidate.baseline);
+                            if (!boxInsidePlot(box)) continue;
+                            let blocked = false;
+                            if (!force) {
+                                for (let j = 0; j < placedLabels.length; j++) {
+                                    if (boxesOverlap(box, placedLabels[j], 3)) {
+                                        blocked = true;
+                                        break;
+                                    }
+                                }
+                                chartHitPoints.forEach(function (other) {
+                                    if (other.index === point.index) return;
+                                    if (boxesOverlap(box, { x: other.x - 5, y: other.y - 5, w: 10, h: 10 }, 0))
+                                        blocked = true;
+                                });
+                            }
+                            if (blocked) continue;
+                            placedLabels.push(box);
+                            ctx.textAlign = candidate.align;
+                            ctx.textBaseline = candidate.baseline;
+                            if (force) {
+                                ctx.fillStyle = 'rgba(251, 252, 254, 0.88)';
+                                ctx.fillRect(box.x - 2, box.y - 1, box.w + 4, box.h + 2);
+                                ctx.fillStyle = '#333';
+                            }
+                            ctx.fillText(text, candidate.x, candidate.y);
+                            return true;
+                        }
+                        return false;
+                    }
+                    if (activeIndex !== null && chartHitPoints[activeIndex])
+                        tryPlaceLabel(chartHitPoints[activeIndex], true);
+                    chartHitPoints.forEach(function (point) {
+                        if (point.index === activeIndex) return;
+                        tryPlaceLabel(point, false);
+                    });
+
+                    updatePointReadout(points);
+                    highlightPointRow(activeIndex);
                 }
 
                 async function scanCurves() {
@@ -1180,6 +1464,44 @@ public partial class StatusServer
                     editedPoints = readEditedPoints();
                     drawCurveChart();
                 });
+                document.getElementById('curve-points').addEventListener('focusin', function (event) {
+                    const input = event.target.closest('input[data-point]');
+                    if (!input) return;
+                    focusedPointIndex = Number(input.getAttribute('data-point'));
+                    hoveredPointIndex = null;
+                    drawCurveChart();
+                });
+                document.getElementById('curve-points').addEventListener('focusout', function () {
+                    setTimeout(function () {
+                        const active = document.activeElement;
+                        const table = document.getElementById('curve-points');
+                        if (active && table && table.contains(active)) return;
+                        focusedPointIndex = null;
+                        drawCurveChart();
+                    }, 0);
+                });
+                document.getElementById('curve-chart').addEventListener('mousemove', function (event) {
+                    const pos = canvasPointFromEvent(event);
+                    const index = nearestChartPoint(pos.x, pos.y);
+                    if (hoveredPointIndex === index) return;
+                    hoveredPointIndex = index;
+                    drawCurveChart();
+                });
+                document.getElementById('curve-chart').addEventListener('mouseleave', function () {
+                    if (hoveredPointIndex === null) return;
+                    hoveredPointIndex = null;
+                    drawCurveChart();
+                });
+                document.getElementById('curve-chart').addEventListener('click', function (event) {
+                    const pos = canvasPointFromEvent(event);
+                    const index = nearestChartPoint(pos.x, pos.y);
+                    if (index === null) return;
+                    focusedPointIndex = index;
+                    highlightPointRow(index);
+                    const input = document.querySelector('#curve-points input[data-point="' + index + '"][data-field="sensor"]');
+                    if (input) input.focus();
+                    drawCurveChart();
+                });
                 window.addEventListener('resize', function () { drawCurveChart(); });
                 document.getElementById('curve-add').addEventListener('click', function () {
                     if (!selectedCurve) return;
@@ -1191,12 +1513,168 @@ public partial class StatusServer
                 document.getElementById('curve-apply').addEventListener('click', function () {
                     applyCurve();
                 });
-                document.getElementById('insert-starter').addEventListener('click', function () {
+                function utf8Length(text) {
+                    return new TextEncoder().encode(text).length;
+                }
+
+                function skipLuaCommentOrString(src, i) {
+                    const ch = src.charAt(i);
+                    if (ch === '-' && src.charAt(i + 1) === '-') {
+                        const longComment = readLongBracket(src, i + 2);
+                        if (longComment) return longComment.end;
+                        const end = src.indexOf('\n', i + 2);
+                        return end === -1 ? src.length : end;
+                    }
+                    if (ch === '"' || ch === "'") return readShortString(src, i);
+                    if (ch === '[') {
+                        const longString = readLongBracket(src, i);
+                        if (longString) return longString.end;
+                    }
+                    return i;
+                }
+
+                function luaIdentifiers(src) {
+                    const names = {};
+                    let i = 0;
+                    if (src.charAt(0) === '#' && src.charAt(1) === '!') {
+                        const end = src.indexOf('\n');
+                        i = end === -1 ? src.length : end + 1;
+                    }
+                    while (i < src.length) {
+                        const skipped = skipLuaCommentOrString(src, i);
+                        if (skipped !== i) {
+                            i = skipped;
+                            continue;
+                        }
+                        if (isIdentStart(src.charAt(i))) {
+                            let end = i + 1;
+                            while (end < src.length && isIdent(src.charAt(end))) end++;
+                            names[src.slice(i, end)] = true;
+                            i = end;
+                            continue;
+                        }
+                        i++;
+                    }
+                    return names;
+                }
+
+                function nextStarterName(src) {
+                    const used = luaIdentifiers(src);
+                    if (!used.starter_curve) return 'starter_curve';
+                    let n = 2;
+                    while (used['starter_curve_' + n]) n++;
+                    return 'starter_curve_' + n;
+                }
+
+                function starterCurveText(name) {
+                    if (name === 'starter_curve') return starterCurve;
+                    return 'local ' + name + ' = {\n    { sensor_value = 30, control_value = 20 },\n    { sensor_value = 80, control_value = 100 }\n}\n';
+                }
+
+                function lastLineCommentEnd(src, after) {
+                    let i = after;
+                    while (i < src.length && (src.charAt(i) === ' ' || src.charAt(i) === '\t')) i++;
+                    if (src.charAt(i) === ',') {
+                        i++;
+                        while (i < src.length && (src.charAt(i) === ' ' || src.charAt(i) === '\t')) i++;
+                    }
+                    if (src.charAt(i) !== '-' || src.charAt(i + 1) !== '-') return after;
+                    const end = src.indexOf('\n', i);
+                    if (end === -1) return src.length;
+                    return src.charAt(end - 1) === '\r' ? end - 1 : end;
+                }
+
+                function luaBraceDepth(src, index) {
+                    let depth = 0;
+                    let i = 0;
+                    if (src.charAt(0) === '#' && src.charAt(1) === '!') {
+                        const end = src.indexOf('\n');
+                        i = end === -1 ? src.length : end + 1;
+                    }
+                    const stop = Math.min(index, src.length);
+                    while (i < stop) {
+                        const skipped = skipLuaCommentOrString(src, i);
+                        if (skipped !== i) {
+                            i = skipped;
+                            continue;
+                        }
+                        const ch = src.charAt(i);
+                        if (ch === '{') depth++;
+                        else if (ch === '}') depth = Math.max(0, depth - 1);
+                        i++;
+                    }
+                    return depth;
+                }
+
+                function advanceToTopLevel(src, index) {
+                    let depth = luaBraceDepth(src, index);
+                    let i = index;
+                    while (i < src.length && depth > 0) {
+                        const skipped = skipLuaCommentOrString(src, i);
+                        if (skipped !== i) {
+                            i = skipped;
+                            continue;
+                        }
+                        const ch = src.charAt(i);
+                        if (ch === '{') depth++;
+                        else if (ch === '}') depth = Math.max(0, depth - 1);
+                        i++;
+                    }
+                    return lastLineCommentEnd(src, i);
+                }
+
+                function insertionAfterLastCurve(src) {
+                    if (!scannedCurves.length) return -1;
+                    let last = scannedCurves[0];
+                    scannedCurves.forEach(function (curve) {
+                        if (curve.end > last.end || (curve.end === last.end && curve.start > last.start)) last = curve;
+                    });
+                    let at = lastLineCommentEnd(src, last.end);
+                    if (luaBraceDepth(src, at) > 0) at = advanceToTopLevel(src, at);
+                    if (src.charAt(at) === '\r') at++;
+                    if (src.charAt(at) === '\n') at++;
+                    return at;
+                }
+
+                function insertCurveIntoText(current, block) {
+                    if (scannedCurves.length === 0) {
+                        if (current.length === 0) return block;
+                        return block + (current.charAt(0) === '\n' ? '' : '\n') + current;
+                    }
+                    const at = insertionAfterLastCurve(current);
+                    let insertion = block;
+                    if (at > 0 && current.charAt(at - 1) !== '\n') insertion = '\n' + insertion;
+                    return current.slice(0, at) + insertion + current.slice(at);
+                }
+
+                async function insertCurveTable() {
+                    if (curveScanTimer) {
+                        clearTimeout(curveScanTimer);
+                        curveScanTimer = 0;
+                    }
+                    await scanCurves();
                     const current = editor.value || '';
-                    editor.value = current.length === 0 ? starterCurve : starterCurve + (current.charAt(0) === '\n' ? '' : '\n') + current;
+                    const name = nextStarterName(current);
+                    const next = insertCurveIntoText(current, starterCurveText(name));
+                    if (utf8Length(next) > 64 * 1024) {
+                        showMessage('The insert was refused because the script would be larger than 64 KiB.');
+                        return;
+                    }
+                    editor.value = next;
                     refreshEditor();
-                    scanCurves();
-                    showMessage('Inserted starter_curve in the editor text. calculate_controls was left unchanged. Save and Reload are still required.');
+                    await scanCurves();
+                    const opened = scannedCurves.find(function (curve) {
+                        return curve.editable && curve.name === name;
+                    });
+                    if (opened) openCurve(opened);
+                    showMessage('Inserted ' + name + ' in the editor text. calculate_controls was left unchanged. Save and Reload are still required.');
+                }
+
+                document.getElementById('insert-starter').addEventListener('click', function () {
+                    insertCurveTable();
+                });
+                document.getElementById('insert-curve-table').addEventListener('click', function () {
+                    insertCurveTable();
                 });
 
                 refreshEditor();
