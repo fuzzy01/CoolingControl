@@ -104,7 +104,8 @@ public class CurveTableTests
         Assert.Equal(4, found.Points.Count);
         Assert.Equal(90, found.Points[^1].SensorValue);
         Assert.Equal(100, found.Points[^1].ControlValue);
-        Assert.Equal(text[curve.End..], result.Text[found.End..]);
+        var suffixStart = curve.PointSpans[^1].CommentAfterTable ? curve.PointSpans[^1].CommentEnd : curve.End;
+        Assert.Equal(text[suffixStart..], result.Text[found.End..]);
     }
 
     [Fact]
@@ -232,13 +233,14 @@ public class CurveTableTests
         var result = CurveTables.Rewrite(text, new CurveIdentity(curve.Name, curve.Start, curve.End), points);
 
         Assert.True(result.Ok);
-        Assert.Contains("-- Gaming", result.Text);
-        Assert.DoesNotContain("-- Normal load / Gaming", result.Text);
-        Assert.Contains("-- Desktop idle / Light load", result.Text);
-        Assert.Contains("} } -- Critical temp, max RPM", result.Text);
         Assert.Equal(text[..curve.Start], result.Text[..curve.Start]);
         var rewritten = CurveTables.Find(result.Text).Single(item => item.Name == "cpu_fan_curve");
         Assert.Equal("Gaming", rewritten.Points[1].Comment);
+        Assert.Equal("Desktop idle / Light load", rewritten.Points[0].Comment);
+        Assert.Equal("Critical temp, max RPM", rewritten.Points[^1].Comment);
+        Assert.DoesNotContain("-- Normal load / Gaming", result.Text[rewritten.Start..rewritten.End]);
+        Assert.Contains("-- Normal load / Gaming", result.Text);
+        Assert.Contains("} } -- Critical temp, max RPM", result.Text);
         Assert.Equal(text[curve.End..], result.Text[rewritten.End..]);
     }
 
