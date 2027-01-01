@@ -3,7 +3,7 @@ using System.Text;
 
 namespace CoolingControl;
 
-internal readonly record struct CurvePoint(double SensorValue, double ControlValue);
+internal readonly record struct CurvePoint(double SensorValue, double ControlValue, string Comment = "");
 
 internal readonly record struct CurveIdentity(string Name, int Start, int End);
 
@@ -27,7 +27,12 @@ internal readonly record struct CurvePointSpan(
     int SensorEnd,
     int ControlStart,
     int ControlEnd,
-    string TrailingComment);
+    int PointEnd,
+    int CommentStart,
+    int CommentEnd,
+    string TrailingComment,
+    string Comment,
+    bool CommentAfterTable);
 
 internal readonly record struct CurveRewriteResult(bool Ok, string Text, string Message, bool CommentsDropped);
 
@@ -79,27 +84,38 @@ internal static class CurveTables
         if (points.Count < 2)
             return Refuse(text, "A curve needs at least two points.");
 
+        var normalized = new CurvePoint[points.Count];
         for (var i = 0; i < points.Count; i++)
         {
+            var comment = points[i].Comment ?? "";
+            if (comment.Contains('\n') || comment.Contains('\r'))
+                return Refuse(text, "A point comment cannot contain a line break.");
             if (!double.IsFinite(points[i].SensorValue) || !double.IsFinite(points[i].ControlValue))
                 return Refuse(text, "Each point needs a finite sensor_value and control_value.");
             if (i > 0 && points[i].SensorValue <= points[i - 1].SensorValue)
                 return Refuse(text, "sensor_value must be strictly increasing.");
+            normalized[i] = points[i] with { Comment = comment };
         }
 
-        string rewrittenTable;
-        var commentsDropped = false;
-        if (points.Count == match.Points.Count)
+        var commentsUnchanged = CommentsMatch(match, normalized);
+        var anyComment = normalized.Any(point => point.Comment.Length > 0);
+        string rewritten;
+        if (normalized.Length == match.Points.Count && commentsUnchanged)
         {
-            rewrittenTable = ReplaceNumbers(text, match, points);
+            rewritten = text[..match.Start] + ReplaceNumbers(text, match, normalized) + text[match.End..];
+        }
+        else if (normalized.Length == match.Points.Count && !(match.SingleLine && anyComment))
+        {
+            rewritten = ReplaceNumbersAndComments(text, match, normalized);
         }
         else
         {
-            rewrittenTable = FormatTable(text, match, points);
-            commentsDropped = match.HadPointComments;
+            var replaceEnd = match.End;
+            if (match.PointSpans.Count > 0 && match.PointSpans[^1].CommentAfterTable)
+                replaceEnd = Math.Max(replaceEnd, match.PointSpans[^1].CommentEnd);
+            rewritten = text[..match.Start] + FormatTable(text, match, normalized) + text[replaceEnd..];
         }
 
-        var rewritten = text[..match.Start] + rewrittenTable + text[match.End..];
         if (string.IsNullOrEmpty(rewritten))
             return Refuse(text, "Script text is empty.");
 
@@ -112,9 +128,20 @@ internal static class CurveTables
             return Refuse(text, ex.Message);
         }
 
-        return new CurveRewriteResult(true, rewritten, commentsDropped
-            ? "The curve was updated. Trailing point comments that no longer map to a kept point were dropped."
-            : "The curve was updated in the editor text.", commentsDropped);
+        return new CurveRewriteResult(true, rewritten, "The curve was updated in the editor text.", false);
+    }
+
+    private static bool CommentsMatch(CurveTable match, IReadOnlyList<CurvePoint> points)
+    {
+        if (points.Count != match.Points.Count)
+            return false;
+        for (var i = 0; i < points.Count; i++)
+        {
+            if (!string.Equals(points[i].Comment ?? "", match.Points[i].Comment ?? "", StringComparison.Ordinal))
+                return false;
+        }
+
+        return true;
     }
 
     private static CurveRewriteResult Refuse(string text, string message) =>
@@ -163,6 +190,9 @@ internal static class CurveTables
                     hadComments = true;
             }
         }
+
+        if (reason == null && points.Count == arrayTables.Count && points.Count >= 2)
+            AttachLastLineComment(text, table.End, points, spans, ref hadComments);
 
         var editable = reason == null && points.Count == arrayTables.Count && points.Count >= 2;
         if (!editable && reason == null)
@@ -237,19 +267,68 @@ internal static class CurveTables
             return false;
         }
 
-        point = new CurvePoint(sensor.Value.Number.Value.Value, control.Value.Number.Value.Value);
+        TryReadComment(text, table.End, out var commentStart, out var commentEnd, out var rawComment);
+        var body = CommentBody(rawComment);
+        point = new CurvePoint(sensor.Value.Number.Value.Value, control.Value.Number.Value.Value, body);
         span = new CurvePointSpan(
             sensor.Value.Number.Value.Start,
             sensor.Value.Number.Value.End,
             control.Value.Number.Value.Start,
             control.Value.Number.Value.End,
-            ReadTrailingComment(text, table.End));
+            table.End,
+            commentStart,
+            commentEnd,
+            rawComment,
+            body,
+            false);
         return true;
     }
 
-    private static string ReadTrailingComment(string text, int afterPoint)
+    private static void AttachLastLineComment(
+        string text,
+        int tableEnd,
+        List<CurvePoint> points,
+        List<CurvePointSpan> spans,
+        ref bool hadComments)
     {
-        var i = afterPoint;
+        if (points.Count == 0 || spans[^1].Comment.Length > 0)
+            return;
+        if (!TryReadComment(text, tableEnd, out var commentStart, out var commentEnd, out var rawComment))
+            return;
+
+        var body = CommentBody(rawComment);
+        if (body.Length == 0 && rawComment.Length == 0)
+            return;
+
+        var last = points.Count - 1;
+        points[last] = points[last] with { Comment = body };
+        spans[last] = spans[last] with
+        {
+            CommentStart = commentStart,
+            CommentEnd = commentEnd,
+            TrailingComment = rawComment,
+            Comment = body,
+            CommentAfterTable = true
+        };
+        hadComments = true;
+    }
+
+    internal static string CommentBody(string raw)
+    {
+        if (!raw.StartsWith("--", StringComparison.Ordinal))
+            return raw;
+        var body = raw[2..];
+        if (body.StartsWith(' '))
+            body = body[1..];
+        return body;
+    }
+
+    private static bool TryReadComment(string text, int after, out int start, out int end, out string raw)
+    {
+        start = -1;
+        end = -1;
+        raw = "";
+        var i = after;
         while (i < text.Length && (text[i] == ' ' || text[i] == '\t'))
             i++;
         if (i < text.Length && text[i] == ',')
@@ -259,15 +338,19 @@ internal static class CurveTables
                 i++;
         }
 
-        if (i + 1 < text.Length && text[i] == '-' && text[i + 1] == '-')
-        {
-            var end = text.IndexOf('\n', i);
-            if (end < 0)
-                end = text.Length;
-            return text[i..end].TrimEnd('\r');
-        }
+        if (i + 1 >= text.Length || text[i] != '-' || text[i + 1] != '-')
+            return false;
 
-        return "";
+        var commentEnd = text.IndexOf('\n', i);
+        if (commentEnd < 0)
+            commentEnd = text.Length;
+        if (commentEnd > i && text[commentEnd - 1] == '\r')
+            commentEnd--;
+
+        start = i;
+        end = commentEnd;
+        raw = text[start..end];
+        return true;
     }
 
     private static string ReplaceNumbers(string text, CurveTable curve, IReadOnlyList<CurvePoint> points)
@@ -288,6 +371,72 @@ internal static class CurveTables
         }
 
         return builder.ToString();
+    }
+
+    private static string ReplaceNumbersAndComments(string text, CurveTable curve, IReadOnlyList<CurvePoint> points)
+    {
+        var replacements = new List<(int Start, int End, string Value)>();
+        for (var i = 0; i < points.Count; i++)
+        {
+            var span = curve.PointSpans[i];
+            replacements.Add((span.SensorStart, span.SensorEnd, FormatNumber(points[i].SensorValue)));
+            replacements.Add((span.ControlStart, span.ControlEnd, FormatNumber(points[i].ControlValue)));
+
+            var posted = points[i].Comment ?? "";
+            if (string.Equals(posted, span.Comment ?? "", StringComparison.Ordinal))
+                continue;
+
+            if (span.CommentStart >= 0)
+            {
+                var removeStart = CommentRemoveStart(text, span);
+                if (posted.Length == 0)
+                {
+                    replacements.Add((removeStart, span.CommentEnd, ""));
+                }
+                else if (span.CommentAfterTable)
+                {
+                    replacements.Add((removeStart, span.CommentEnd, ""));
+                    var insertAt = CommentInsertAt(text, span);
+                    replacements.Add((insertAt, insertAt, " -- " + posted));
+                }
+                else
+                {
+                    replacements.Add((span.CommentStart, span.CommentEnd, "-- " + posted));
+                }
+            }
+            else if (posted.Length > 0)
+            {
+                var insertAt = CommentInsertAt(text, span);
+                replacements.Add((insertAt, insertAt, " -- " + posted));
+            }
+        }
+
+        var builder = new StringBuilder(text);
+        foreach (var replacement in replacements.OrderByDescending(item => item.Start).ThenByDescending(item => item.End))
+        {
+            builder.Remove(replacement.Start, replacement.End - replacement.Start);
+            builder.Insert(replacement.Start, replacement.Value);
+        }
+
+        return builder.ToString();
+    }
+
+    private static int CommentRemoveStart(string text, CurvePointSpan span)
+    {
+        var start = span.CommentStart;
+        while (start > 0 && (text[start - 1] == ' ' || text[start - 1] == '\t'))
+            start--;
+        return start;
+    }
+
+    private static int CommentInsertAt(string text, CurvePointSpan span)
+    {
+        var i = span.PointEnd;
+        while (i < text.Length && (text[i] == ' ' || text[i] == '\t'))
+            i++;
+        if (i < text.Length && text[i] == ',')
+            return i + 1;
+        return span.PointEnd;
     }
 
     private static string FormatTable(string text, CurveTable curve, IReadOnlyList<CurvePoint> points)
@@ -327,6 +476,12 @@ internal static class CurveTables
             builder.Append(" }");
             if (i < points.Count - 1)
                 builder.Append(',');
+            var comment = points[i].Comment ?? "";
+            if (comment.Length > 0)
+            {
+                builder.Append(" -- ");
+                builder.Append(comment);
+            }
         }
 
         builder.Append('\n');

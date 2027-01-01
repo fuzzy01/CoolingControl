@@ -33,6 +33,10 @@ public class ScriptPageTests
         Assert.Contains("local starter_curve", html);
         Assert.Contains("sensor_value = 30, control_value = 20", html);
         Assert.Contains("sensor_value = 80, control_value = 100", html);
+        Assert.Contains("data-field=\"comment\"", html);
+        Assert.Contains("id=\"curve-chart\"", html);
+        Assert.Contains("curve-edit-row", html);
+        Assert.Contains("comment: point.comment || ''", html);
     }
 
     private static int CountOccurrences(string text, string value)
