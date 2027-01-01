@@ -159,6 +159,14 @@ public partial class StatusServer : IHostedService, IDisposable
             {
                 HandleScriptValidate(context);
             }
+            else if (path == "/api/script/curves/rewrite")
+            {
+                HandleScriptCurveRewrite(context);
+            }
+            else if (path == "/api/script/curves")
+            {
+                HandleScriptCurves(context);
+            }
             else if (path == "/api/script/revert")
             {
                 HandleScriptRevert(context);

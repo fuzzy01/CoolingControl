@@ -24,7 +24,15 @@ public class ScriptPageTests
 
         Assert.Contains("id=\"script-text\"", html);
         Assert.Contains("JSON.stringify({ text: document.getElementById('script-text').value })", html);
-        Assert.Equal(2, CountOccurrences(html, "JSON.stringify({ text: document.getElementById('script-text').value })"));
+        Assert.Equal(3, CountOccurrences(html, "JSON.stringify({ text: document.getElementById('script-text').value })"));
+        Assert.Contains("fetch('/api/script'", html);
+        Assert.Contains("method: 'PUT'", html);
+        Assert.Contains("/api/script/curves", html);
+        Assert.Contains("/api/script/curves/rewrite", html);
+        Assert.Contains("text: document.getElementById('script-text').value", html);
+        Assert.Contains("local starter_curve", html);
+        Assert.Contains("sensor_value = 30, control_value = 20", html);
+        Assert.Contains("sensor_value = 80, control_value = 100", html);
     }
 
     private static int CountOccurrences(string text, string value)

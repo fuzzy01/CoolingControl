@@ -94,6 +94,176 @@ public partial class StatusServer
         }));
     }
 
+    private void HandleScriptCurves(HttpListenerContext context)
+    {
+        if (!TryLocal(context, out var request, out var response))
+            return;
+
+        if (!string.Equals(request.HttpMethod, "POST", StringComparison.OrdinalIgnoreCase))
+        {
+            response.StatusCode = 405;
+            response.Close();
+            return;
+        }
+
+        if (!TryReadCurveBody(request, response, out var text, out _))
+            return;
+
+        var curves = CurveTables.Find(text).Select(curve => new
+        {
+            id = curve.Id,
+            name = curve.Name,
+            line = curve.Line,
+            start = curve.Start,
+            end = curve.End,
+            editable = curve.Editable,
+            reason = curve.Reason,
+            points = curve.Points.Select(point => new
+            {
+                sensorValue = point.SensorValue,
+                controlValue = point.ControlValue
+            })
+        });
+        WriteJson(response, 200, JsonSerializer.Serialize(new { curves }));
+    }
+
+    private void HandleScriptCurveRewrite(HttpListenerContext context)
+    {
+        if (!TryLocal(context, out var request, out var response))
+            return;
+
+        if (!string.Equals(request.HttpMethod, "POST", StringComparison.OrdinalIgnoreCase))
+        {
+            response.StatusCode = 405;
+            response.Close();
+            return;
+        }
+
+        if (!TryReadCurveBody(request, response, out var text, out var root))
+            return;
+
+        var name = OptionalString(root, "name") ?? "";
+        if (!TryInt(root, "start", out var start) || !TryInt(root, "end", out var end))
+        {
+            WriteJson(response, 400, JsonSerializer.Serialize(new { message = "The curve identity does not match the posted text.", text }));
+            return;
+        }
+
+        if (!TryReadPoints(root, out var points, out var pointMessage))
+        {
+            WriteJson(response, 400, JsonSerializer.Serialize(new { message = pointMessage, text }));
+            return;
+        }
+
+        var result = CurveTables.Rewrite(text, new CurveIdentity(name, start, end), points);
+        WriteJson(response, result.Ok ? 200 : 400, JsonSerializer.Serialize(new
+        {
+            text = result.Text,
+            message = result.Message,
+            commentsDropped = result.CommentsDropped
+        }));
+    }
+
+    private static bool TryReadCurveBody(HttpListenerRequest request, HttpListenerResponse response, out string text, out JsonElement root)
+    {
+        text = "";
+        root = default;
+        try
+        {
+            using var buffer = new MemoryStream();
+            request.InputStream.CopyTo(buffer);
+            if (buffer.Length > ScriptFile.MaxBytes + 4096)
+            {
+                WriteJson(response, 400, JsonSerializer.Serialize(new { message = "Script is larger than 64 KiB." }));
+                return false;
+            }
+
+            var json = ScriptFile.DecodeBody(buffer.ToArray());
+            using var doc = JsonDocument.Parse(json);
+            root = doc.RootElement.Clone();
+            text = OptionalString(root, "text") ?? "";
+            return true;
+        }
+        catch (InvalidOperationException ex)
+        {
+            WriteJson(response, 400, JsonSerializer.Serialize(new { message = ex.Message }));
+            return false;
+        }
+        catch (JsonException)
+        {
+            response.StatusCode = 400;
+            response.Close();
+            return false;
+        }
+    }
+
+    private static bool TryInt(JsonElement root, string name, out int value)
+    {
+        value = 0;
+        if (root.ValueKind != JsonValueKind.Object)
+            return false;
+
+        foreach (var property in root.EnumerateObject())
+        {
+            if (!property.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (property.Value.ValueKind == JsonValueKind.Number && property.Value.TryGetInt32(out value))
+                return true;
+            return false;
+        }
+
+        return false;
+    }
+
+    private static bool TryReadPoints(JsonElement root, out List<CurvePoint> points, out string message)
+    {
+        points = [];
+        message = "Each point needs a finite sensor_value and control_value.";
+        if (root.ValueKind != JsonValueKind.Object)
+            return false;
+
+        JsonElement array = default;
+        var found = false;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (!property.Name.Equals("points", StringComparison.OrdinalIgnoreCase))
+                continue;
+            array = property.Value;
+            found = true;
+            break;
+        }
+
+        if (!found || array.ValueKind != JsonValueKind.Array)
+            return false;
+
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object
+                || !TryDouble(item, "sensorValue", out var sensor)
+                || !TryDouble(item, "controlValue", out var control))
+                return false;
+            points.Add(new CurvePoint(sensor, control));
+        }
+
+        message = "";
+        return true;
+    }
+
+    private static bool TryDouble(JsonElement root, string name, out double value)
+    {
+        value = 0;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (!property.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (property.Value.ValueKind == JsonValueKind.Number && property.Value.TryGetDouble(out value))
+                return true;
+            return false;
+        }
+
+        return false;
+    }
+
     private void HandleScriptRevert(HttpListenerContext context)
     {
         if (!TryLocal(context, out var request, out var response))
@@ -239,6 +409,13 @@ public partial class StatusServer
                 button { margin: 12px 6px 0 0; }
                 .message { margin-top: 12px; font-weight: 600; white-space: pre-wrap; }
                 .state { margin-top: 8px; }
+                .curves { margin-top: 20px; padding: 14px; background: #fff; border: 1px solid #c5cad3; }
+                .curves h2 { margin: 0 0 8px; font-size: 18px; }
+                .curves table { border-collapse: collapse; margin-top: 8px; }
+                .curves th, .curves td { border: 1px solid #d5dae2; padding: 4px 8px; text-align: left; }
+                .curves input { width: 8em; font-family: Consolas, monospace; }
+                .curve-list button { margin: 4px 6px 0 0; }
+                .curve-uneditable { color: #9b1c1c; margin-top: 8px; }
             </style>
         </head>
         <body>
@@ -253,6 +430,26 @@ public partial class StatusServer
                     <div class="stack">
                         <pre class="highlight" id="script-highlight" aria-hidden="true"></pre>
                         <textarea id="script-text" spellcheck="false"></textarea>
+                    </div>
+                </div>
+                <div class="curves" id="curve-panel">
+                    <h2>Curve tables</h2>
+                    <p class="note">Apply changes the editor text. Save and Reload are still required before the service uses it. A control_value may be a percentage or an RPM.</p>
+                    <div id="curve-empty" hidden>
+                        <p>No curve table was found in this script.</p>
+                        <button id="insert-starter" type="button">Insert starter curve</button>
+                    </div>
+                    <div class="curve-list" id="curve-list"></div>
+                    <div id="curve-uneditable" class="curve-uneditable"></div>
+                    <div id="curve-editor" hidden>
+                        <p id="curve-title"></p>
+                        <table>
+                            <thead><tr><th>sensor_value</th><th>control_value</th><th></th></tr></thead>
+                            <tbody id="curve-points"></tbody>
+                        </table>
+                        <button id="curve-add" type="button">Add point</button>
+                        <button id="curve-apply" type="button">Apply</button>
+                        <p class="note" id="curve-note"></p>
                     </div>
                 </div>
                 <div>
@@ -573,6 +770,7 @@ public partial class StatusServer
                     refreshEditor();
                     showState(data);
                     showMessage(data.message);
+                    scanCurves();
                 }
 
                 async function validateText() {
@@ -652,9 +850,128 @@ public partial class StatusServer
                 }
 
                 const editor = document.getElementById('script-text');
+                let curveScanTimer = 0;
+                let scannedCurves = [];
+                let selectedCurve = null;
+                let editedPoints = [];
+                const starterCurve = 'local starter_curve = {\n    { sensor_value = 30, control_value = 20 },\n    { sensor_value = 80, control_value = 100 }\n}\n';
+
+                function curveLabel(curve) {
+                    const name = curve.name || 'curve';
+                    return name + ' (line ' + curve.line + ')';
+                }
+
+                function renderCurvePanel() {
+                    const editable = scannedCurves.filter(function (curve) { return curve.editable; });
+                    const blocked = scannedCurves.filter(function (curve) { return !curve.editable; });
+                    document.getElementById('curve-empty').hidden = editable.length > 0;
+                    document.getElementById('curve-list').innerHTML = editable.map(function (curve, index) {
+                        return '<button type="button" data-curve-index="' + index + '">' + escapeHtml(curveLabel(curve)) + '</button>';
+                    }).join('');
+                    document.getElementById('curve-uneditable').textContent = blocked.map(function (curve) {
+                        return curveLabel(curve) + ': ' + (curve.reason || 'This table is not editable.');
+                    }).join('\n');
+                    if (selectedCurve) {
+                        const still = editable.find(function (curve) {
+                            return curve.start === selectedCurve.start && curve.end === selectedCurve.end && curve.name === selectedCurve.name;
+                        });
+                        if (!still) {
+                            selectedCurve = null;
+                            document.getElementById('curve-editor').hidden = true;
+                        }
+                    }
+                }
+
+                function renderPointEditor() {
+                    const body = document.getElementById('curve-points');
+                    body.innerHTML = editedPoints.map(function (point, index) {
+                        return '<tr><td><input data-point="' + index + '" data-field="sensor" value="' + point.sensorValue + '"></td>' +
+                            '<td><input data-point="' + index + '" data-field="control" value="' + point.controlValue + '"></td>' +
+                            '<td><button type="button" data-remove="' + index + '"' + (editedPoints.length <= 2 ? ' disabled' : '') + '>Remove</button></td></tr>';
+                    }).join('');
+                    const note = document.getElementById('curve-note');
+                    if (selectedCurve && editedPoints.length !== selectedCurve.points.length)
+                        note.textContent = 'Adding or removing a point rewrites this table on separate lines and drops trailing comments that no longer map to a kept point.';
+                    else
+                        note.textContent = '';
+                }
+
+                function openCurve(curve) {
+                    selectedCurve = curve;
+                    editedPoints = (curve.points || []).map(function (point) {
+                        return { sensorValue: point.sensorValue, controlValue: point.controlValue };
+                    });
+                    document.getElementById('curve-title').textContent = curveLabel(curve);
+                    document.getElementById('curve-editor').hidden = false;
+                    renderPointEditor();
+                }
+
+                function readEditedPoints() {
+                    const inputs = document.querySelectorAll('#curve-points input');
+                    const points = editedPoints.map(function (point) {
+                        return { sensorValue: point.sensorValue, controlValue: point.controlValue };
+                    });
+                    inputs.forEach(function (input) {
+                        const index = Number(input.getAttribute('data-point'));
+                        const value = Number(input.value);
+                        if (input.getAttribute('data-field') === 'sensor') points[index].sensorValue = value;
+                        else points[index].controlValue = value;
+                    });
+                    return points;
+                }
+
+                async function scanCurves() {
+                    try {
+                        const response = await fetch('/api/script/curves', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ text: document.getElementById('script-text').value })
+                        });
+                        const data = await readJson(response);
+                        scannedCurves = response.ok ? (data.curves || []) : [];
+                    } catch (error) {
+                        scannedCurves = [];
+                    }
+                    renderCurvePanel();
+                }
+
+                function scheduleCurveScan() {
+                    if (curveScanTimer) clearTimeout(curveScanTimer);
+                    curveScanTimer = setTimeout(scanCurves, 250);
+                }
+
+                async function applyCurve() {
+                    if (!selectedCurve) return;
+                    const points = readEditedPoints();
+                    const response = await fetch('/api/script/curves/rewrite', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            text: document.getElementById('script-text').value,
+                            name: selectedCurve.name,
+                            start: selectedCurve.start,
+                            end: selectedCurve.end,
+                            points: points
+                        })
+                    });
+                    const data = await readJson(response);
+                    if (!response.ok) {
+                        showMessage(data.message || 'The curve was not rewritten.');
+                        return;
+                    }
+                    editor.value = data.text || editor.value;
+                    refreshEditor();
+                    showMessage(data.message || 'The curve was updated in the editor text. Save and Reload are still required.');
+                    await scanCurves();
+                    const editable = scannedCurves.filter(function (curve) { return curve.editable; });
+                    const again = editable.find(function (curve) { return curve.name === selectedCurve.name; }) || editable[0];
+                    if (again) openCurve(again);
+                }
+
                 editor.addEventListener('input', function () {
                     clearErrorLine();
                     refreshEditor();
+                    scheduleCurveScan();
                 });
                 editor.addEventListener('scroll', syncScroll);
                 if (window.ResizeObserver)
@@ -684,6 +1001,7 @@ public partial class StatusServer
                     if (editor.value !== savedText) {
                         editor.value = savedText;
                         refreshEditor();
+                        scanCurves();
                         showMessage('Restored the text from the file on disk. The running service still has the previously loaded script until Reload succeeds.');
                         return;
                     }
@@ -696,8 +1014,41 @@ public partial class StatusServer
                     savedText = data.text || '';
                     editor.value = savedText;
                     refreshEditor();
+                    scanCurves();
                     showState(data);
                     showMessage(data.message);
+                });
+
+                document.getElementById('curve-list').addEventListener('click', function (event) {
+                    const button = event.target.closest('button[data-curve-index]');
+                    if (!button) return;
+                    const editable = scannedCurves.filter(function (curve) { return curve.editable; });
+                    const curve = editable[Number(button.getAttribute('data-curve-index'))];
+                    if (curve) openCurve(curve);
+                });
+                document.getElementById('curve-points').addEventListener('click', function (event) {
+                    const button = event.target.closest('button[data-remove]');
+                    if (!button || editedPoints.length <= 2) return;
+                    editedPoints = readEditedPoints();
+                    editedPoints.splice(Number(button.getAttribute('data-remove')), 1);
+                    renderPointEditor();
+                });
+                document.getElementById('curve-add').addEventListener('click', function () {
+                    if (!selectedCurve) return;
+                    editedPoints = readEditedPoints();
+                    const last = editedPoints[editedPoints.length - 1] || { sensorValue: 0, controlValue: 0 };
+                    editedPoints.push({ sensorValue: last.sensorValue + 1, controlValue: last.controlValue });
+                    renderPointEditor();
+                });
+                document.getElementById('curve-apply').addEventListener('click', function () {
+                    applyCurve();
+                });
+                document.getElementById('insert-starter').addEventListener('click', function () {
+                    const current = editor.value || '';
+                    editor.value = current.length === 0 ? starterCurve : starterCurve + (current.charAt(0) === '\n' ? '' : '\n') + current;
+                    refreshEditor();
+                    scanCurves();
+                    showMessage('Inserted starter_curve in the editor text. calculate_controls was left unchanged. Save and Reload are still required.');
                 });
 
                 refreshEditor();
