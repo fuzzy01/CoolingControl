@@ -202,7 +202,7 @@ public partial class StatusServer
         }));
     }
 
-    private const string ScriptPageHtml = """
+    internal const string ScriptPageHtml = """
         <!DOCTYPE html>
         <html lang="en">
         <head>
@@ -216,7 +216,26 @@ public partial class StatusServer
                 h1 { margin-bottom: 4px; }
                 .note { color: #666; }
                 .path { font-family: Consolas, monospace; font-size: 13px; }
-                textarea { width: 100%; min-height: 420px; box-sizing: border-box; font-family: Consolas, monospace; font-size: 13px; padding: 8px; }
+                .editor { display: flex; align-items: stretch; width: 100%; min-height: 420px; box-sizing: border-box; border: 1px solid #c5cad3; background: #fff; }
+                .gutter { flex: 0 0 auto; min-width: 2.6em; overflow: hidden; background: #f4f6f8; color: #5b6470; font-family: Consolas, monospace; font-size: 13px; line-height: 18px; padding: 8px 6px; text-align: right; user-select: none; box-sizing: border-box; white-space: pre; border-right: 1px solid #e2e6ec; }
+                .gutter .ln { height: 18px; }
+                .gutter .ln.error { background: #f4c7c7; color: #9b1c1c; font-weight: 700; }
+                .stack { position: relative; flex: 1 1 auto; min-width: 0; }
+                .highlight, #script-text { margin: 0; border: 0; box-sizing: border-box; font-family: Consolas, monospace; font-size: 13px; line-height: 18px; padding: 8px; tab-size: 4; white-space: pre; }
+                .highlight { position: absolute; top: 0; left: 0; overflow: hidden; pointer-events: none; color: #333; background: #fff; }
+                #script-text { position: relative; display: block; width: 100%; min-height: 420px; resize: vertical; overflow: auto; background: transparent; color: transparent; caret-color: #1f2933; outline: none; }
+                #script-text::selection { background: rgba(76, 81, 191, 0.28); color: transparent; }
+                #script-text::-moz-selection { background: rgba(76, 81, 191, 0.28); color: transparent; }
+                .editor.plain .gutter, .editor.plain .highlight { display: none; }
+                .editor.plain { border: 0; background: transparent; }
+                .editor.plain #script-text { color: #333; background: #fff; border: 1px solid #c5cad3; caret-color: auto; }
+                .tok-comment { color: #3f6b3a; }
+                .tok-string { color: #9a3412; }
+                .tok-number { color: #1d4ed8; }
+                .tok-keyword { color: #6d28d9; font-weight: 600; }
+                .tok-operator { color: #334155; }
+                .tok-host { color: #0f5f8a; font-weight: 600; }
+                .tok-library { color: #0f766e; }
                 button { margin: 12px 6px 0 0; }
                 .message { margin-top: 12px; font-weight: 600; white-space: pre-wrap; }
                 .state { margin-top: 8px; }
@@ -229,7 +248,13 @@ public partial class StatusServer
                 <p class="note">Save writes the file named by ScriptPath. The running service keeps the previously loaded script until Reload succeeds. A script reload keeps the last fan duties until the new script loads. Control pauses while the script loads.</p>
                 <p class="path" id="script-path"></p>
                 <p class="state" id="load-state"></p>
-                <textarea id="script-text" spellcheck="false"></textarea>
+                <div class="editor" id="script-editor">
+                    <div class="gutter" id="script-gutter" aria-hidden="true"></div>
+                    <div class="stack">
+                        <pre class="highlight" id="script-highlight" aria-hidden="true"></pre>
+                        <textarea id="script-text" spellcheck="false"></textarea>
+                    </div>
+                </div>
                 <div>
                     <button id="validate" type="button">Validate</button>
                     <button id="save" type="button">Save</button>
@@ -244,6 +269,25 @@ public partial class StatusServer
                 let writable = false;
                 let reloading = false;
                 let reloadTimer = 0;
+                let errorLine = 0;
+                let highlighting = true;
+                const lineHeight = 18;
+
+                const keywords = {
+                    'and': 1, 'break': 1, 'do': 1, 'else': 1, 'elseif': 1, 'end': 1, 'false': 1,
+                    'for': 1, 'function': 1, 'goto': 1, 'if': 1, 'in': 1, 'local': 1, 'nil': 1,
+                    'not': 1, 'or': 1, 'repeat': 1, 'return': 1, 'then': 1, 'true': 1, 'until': 1, 'while': 1
+                };
+                const hostNames = {
+                    'calculate_controls': 1, 'initialize': 1, 'on_start': 1, 'on_stop': 1, 'on_suspend': 1,
+                    'on_resume': 1, 'on_power_source_changed': 1, 'on_profile_changed': 1, 'log_debug': 1,
+                    'log_information': 1, 'log_error': 1, 'active_profile': 1, 'control_config': 1, 'sensor_config': 1
+                };
+                const libraryNames = {
+                    'require': 1, 'pairs': 1, 'ipairs': 1, 'next': 1, 'type': 1, 'tostring': 1, 'tonumber': 1,
+                    'assert': 1, 'error': 1, 'pcall': 1, 'select': 1, 'math': 1, 'string': 1, 'table': 1,
+                    'utf8': 1, 'coroutine': 1, 'os': 1
+                };
 
                 function setBusy(busy) {
                     reloading = busy;
@@ -272,6 +316,251 @@ public partial class StatusServer
                     try { return await response.json(); } catch (error) { return {}; }
                 }
 
+                function escapeHtml(text) {
+                    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                }
+
+                function isDigit(ch) { return ch >= '0' && ch <= '9'; }
+                function isHex(ch) { return isDigit(ch) || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'); }
+                function isIdentStart(ch) { return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_'; }
+                function isIdent(ch) { return isIdentStart(ch) || isDigit(ch); }
+
+                function readLongBracket(src, start) {
+                    if (src.charAt(start) !== '[') return null;
+                    let i = start + 1;
+                    let eq = 0;
+                    while (src.charAt(i) === '=') { eq++; i++; }
+                    if (src.charAt(i) !== '[') return null;
+                    const close = ']' + '='.repeat(eq) + ']';
+                    const from = i + 1;
+                    const found = src.indexOf(close, from);
+                    return { end: found === -1 ? src.length : found + close.length, closed: found !== -1 };
+                }
+
+                function readShortString(src, start) {
+                    const quote = src.charAt(start);
+                    let i = start + 1;
+                    while (i < src.length) {
+                        const ch = src.charAt(i);
+                        if (ch === '\\') {
+                            i += i + 1 < src.length ? 2 : 1;
+                            continue;
+                        }
+                        if (ch === quote) return i + 1;
+                        i++;
+                    }
+                    return src.length;
+                }
+
+                function readNumber(src, start) {
+                    let i = start;
+                    if (src.charAt(i) === '0' && (src.charAt(i + 1) === 'x' || src.charAt(i + 1) === 'X')) {
+                        i += 2;
+                        let saw = false;
+                        while (isHex(src.charAt(i))) { saw = true; i++; }
+                        if (src.charAt(i) === '.') {
+                            i++;
+                            while (isHex(src.charAt(i))) { saw = true; i++; }
+                        }
+                        if (!saw) return start;
+                        if (src.charAt(i) === 'p' || src.charAt(i) === 'P') {
+                            let j = i + 1;
+                            if (src.charAt(j) === '+' || src.charAt(j) === '-') j++;
+                            if (!isDigit(src.charAt(j))) return i;
+                            i = j;
+                            while (isDigit(src.charAt(i))) i++;
+                        }
+                        return i;
+                    }
+                    if (src.charAt(i) === '.') {
+                        if (!isDigit(src.charAt(i + 1))) return start;
+                        i++;
+                        while (isDigit(src.charAt(i))) i++;
+                    } else {
+                        if (!isDigit(src.charAt(i))) return start;
+                        while (isDigit(src.charAt(i))) i++;
+                        if (src.charAt(i) === '.' && src.charAt(i + 1) !== '.') {
+                            i++;
+                            while (isDigit(src.charAt(i))) i++;
+                        }
+                    }
+                    if (src.charAt(i) === 'e' || src.charAt(i) === 'E') {
+                        let j = i + 1;
+                        if (src.charAt(j) === '+' || src.charAt(j) === '-') j++;
+                        if (!isDigit(src.charAt(j))) return i;
+                        i = j;
+                        while (isDigit(src.charAt(i))) i++;
+                    }
+                    return i;
+                }
+
+                function span(cls, text) {
+                    return '<span class="' + cls + '">' + escapeHtml(text) + '</span>';
+                }
+
+                function highlightLua(src) {
+                    let i = 0;
+                    let html = '';
+                    if (src.charAt(0) === '#' && src.charAt(1) === '!') {
+                        let end = src.indexOf('\n');
+                        if (end === -1) end = src.length;
+                        html += span('tok-comment', src.slice(0, end));
+                        i = end;
+                    }
+                    while (i < src.length) {
+                        const ch = src.charAt(i);
+                        if (ch === '-' && src.charAt(i + 1) === '-') {
+                            const longComment = readLongBracket(src, i + 2);
+                            if (longComment) {
+                                html += span('tok-comment', src.slice(i, longComment.end));
+                                i = longComment.end;
+                                continue;
+                            }
+                            let end = src.indexOf('\n', i + 2);
+                            if (end === -1) end = src.length;
+                            html += span('tok-comment', src.slice(i, end));
+                            i = end;
+                            continue;
+                        }
+                        if (ch === '"' || ch === "'") {
+                            const end = readShortString(src, i);
+                            html += span('tok-string', src.slice(i, end));
+                            i = end;
+                            continue;
+                        }
+                        if (ch === '[') {
+                            const longString = readLongBracket(src, i);
+                            if (longString) {
+                                html += span('tok-string', src.slice(i, longString.end));
+                                i = longString.end;
+                                continue;
+                            }
+                        }
+                        if (isDigit(ch) || (ch === '.' && isDigit(src.charAt(i + 1)))) {
+                            const end = readNumber(src, i);
+                            if (end > i) {
+                                html += span('tok-number', src.slice(i, end));
+                                i = end;
+                                continue;
+                            }
+                        }
+                        if (isIdentStart(ch)) {
+                            let end = i + 1;
+                            while (end < src.length && isIdent(src.charAt(end))) end++;
+                            const name = src.slice(i, end);
+                            if (keywords[name]) html += span('tok-keyword', name);
+                            else if (hostNames[name]) html += span('tok-host', name);
+                            else if (libraryNames[name]) html += span('tok-library', name);
+                            else html += escapeHtml(name);
+                            i = end;
+                            continue;
+                        }
+                        const three = src.slice(i, i + 3);
+                        const two = src.slice(i, i + 2);
+                        if (three === '...') {
+                            html += span('tok-operator', three);
+                            i += 3;
+                            continue;
+                        }
+                        if (two === '..' || two === '::' || two === '==' || two === '~=' || two === '<=' || two === '>=' || two === '<<' || two === '>>' || two === '//') {
+                            html += span('tok-operator', two);
+                            i += 2;
+                            continue;
+                        }
+                        if ('+-*/%^#&~|<>=(){}[];:,.'.indexOf(ch) !== -1) {
+                            html += span('tok-operator', ch);
+                            i++;
+                            continue;
+                        }
+                        html += escapeHtml(ch);
+                        i++;
+                    }
+                    if (src.length === 0 || src.charAt(src.length - 1) === '\n') html += '\n';
+                    return html;
+                }
+
+                function countLines(text) {
+                    let lines = 1;
+                    for (let i = 0; i < text.length; i++) {
+                        if (text.charAt(i) === '\n') lines++;
+                    }
+                    return lines;
+                }
+
+                function renderGutter(text) {
+                    const gutter = document.getElementById('script-gutter');
+                    const lines = countLines(text);
+                    let html = '';
+                    for (let n = 1; n <= lines; n++) {
+                        html += '<div class="ln' + (n === errorLine ? ' error' : '') + '">' + n + '</div>';
+                    }
+                    gutter.innerHTML = html;
+                }
+
+                function syncSize() {
+                    const editor = document.getElementById('script-text');
+                    const highlight = document.getElementById('script-highlight');
+                    const gutter = document.getElementById('script-gutter');
+                    highlight.style.width = editor.clientWidth + 'px';
+                    highlight.style.height = editor.clientHeight + 'px';
+                    gutter.style.height = editor.clientHeight + 'px';
+                }
+
+                function syncScroll() {
+                    const editor = document.getElementById('script-text');
+                    document.getElementById('script-highlight').scrollTop = editor.scrollTop;
+                    document.getElementById('script-highlight').scrollLeft = editor.scrollLeft;
+                    document.getElementById('script-gutter').scrollTop = editor.scrollTop;
+                }
+
+                function usePlainEditor() {
+                    highlighting = false;
+                    document.getElementById('script-editor').classList.add('plain');
+                }
+
+                function refreshEditor() {
+                    const editor = document.getElementById('script-text');
+                    if (!highlighting) return;
+                    try {
+                        document.getElementById('script-highlight').innerHTML = highlightLua(editor.value);
+                        renderGutter(editor.value);
+                        document.getElementById('script-editor').classList.remove('plain');
+                        syncSize();
+                        syncScroll();
+                    } catch (error) {
+                        usePlainEditor();
+                    }
+                }
+
+                function setErrorLine(line) {
+                    errorLine = line || 0;
+                    if (highlighting) renderGutter(document.getElementById('script-text').value);
+                }
+
+                function clearErrorLine() {
+                    if (errorLine) setErrorLine(0);
+                }
+
+                function scrollToLine(line) {
+                    const editor = document.getElementById('script-text');
+                    const top = 8 + (line - 1) * lineHeight;
+                    const view = editor.clientHeight;
+                    if (top < editor.scrollTop || top + lineHeight > editor.scrollTop + view)
+                        editor.scrollTop = Math.max(0, top - Math.floor(view / 3));
+                    syncScroll();
+                }
+
+                function showValidation(data, responseOk) {
+                    if (data.line) {
+                        showMessage('Line ' + data.line + ': ' + (data.message || 'Validation failed.'));
+                        setErrorLine(data.line);
+                        scrollToLine(data.line);
+                    } else {
+                        showMessage(data.message || (responseOk ? 'The script loads.' : 'Validation failed.'));
+                        setErrorLine(0);
+                    }
+                }
+
                 async function loadScript() {
                     const response = await fetch('/api/script');
                     const data = await readJson(response);
@@ -281,6 +570,7 @@ public partial class StatusServer
                     }
                     savedText = data.text || '';
                     document.getElementById('script-text').value = savedText;
+                    refreshEditor();
                     showState(data);
                     showMessage(data.message);
                 }
@@ -292,10 +582,7 @@ public partial class StatusServer
                         body: JSON.stringify({ text: document.getElementById('script-text').value })
                     });
                     const data = await readJson(response);
-                    if (data.line)
-                        showMessage('Line ' + data.line + ': ' + (data.message || 'Validation failed.'));
-                    else
-                        showMessage(data.message || (response.ok ? 'The script loads.' : 'Validation failed.'));
+                    showValidation(data, response.ok);
                     return response.ok && data.ok;
                 }
 
@@ -364,6 +651,16 @@ public partial class StatusServer
                     }
                 }
 
+                const editor = document.getElementById('script-text');
+                editor.addEventListener('input', function () {
+                    clearErrorLine();
+                    refreshEditor();
+                });
+                editor.addEventListener('scroll', syncScroll);
+                if (window.ResizeObserver)
+                    new ResizeObserver(function () { syncSize(); syncScroll(); }).observe(editor);
+                window.addEventListener('resize', function () { syncSize(); syncScroll(); });
+
                 document.getElementById('validate').addEventListener('click', function () {
                     if (reloading) return;
                     validateText();
@@ -384,9 +681,9 @@ public partial class StatusServer
                 });
                 document.getElementById('revert').addEventListener('click', async function () {
                     if (reloading || !writable) return;
-                    const editor = document.getElementById('script-text');
                     if (editor.value !== savedText) {
                         editor.value = savedText;
+                        refreshEditor();
                         showMessage('Restored the text from the file on disk. The running service still has the previously loaded script until Reload succeeds.');
                         return;
                     }
@@ -398,10 +695,12 @@ public partial class StatusServer
                     }
                     savedText = data.text || '';
                     editor.value = savedText;
+                    refreshEditor();
                     showState(data);
                     showMessage(data.message);
                 });
 
+                refreshEditor();
                 loadScript().then(watchReload);
             </script>
         </body>
