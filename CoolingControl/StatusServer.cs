@@ -360,6 +360,17 @@ public partial class StatusServer : IHostedService, IDisposable
     <meta charset='utf-8'>
     <meta name='viewport' content='width=device-width, initial-scale=1'>
     <title>CoolingControl Status</title>
+    <script>
+        (function () {
+            var theme = 'light';
+            try {
+                var stored = localStorage.getItem('coolingcontrol-theme');
+                if (stored === 'dark' || stored === 'light') theme = stored;
+            } catch (e) {}
+            document.documentElement.setAttribute('data-theme', theme);
+            document.documentElement.style.colorScheme = theme;
+        })();
+    </script>
     <script src='https://cdn.jsdelivr.net/npm/chart.js'></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }

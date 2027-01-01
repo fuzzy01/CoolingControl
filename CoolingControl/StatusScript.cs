@@ -404,6 +404,17 @@ public partial class StatusServer
             <meta charset="UTF-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <title>CoolingControl control script</title>
+            <script>
+                (function () {
+                    var theme = 'light';
+                    try {
+                        var stored = localStorage.getItem('coolingcontrol-theme');
+                        if (stored === 'dark' || stored === 'light') theme = stored;
+                    } catch (e) {}
+                    document.documentElement.setAttribute('data-theme', theme);
+                    document.documentElement.style.colorScheme = theme;
+                })();
+            </script>
             <style>
                 body { font-family: 'Segoe UI', sans-serif; background: #f0f2f5; margin: 0; color: #333; }
                 .container { max-width: 1400px; margin: 0 auto; padding: 20px; }
