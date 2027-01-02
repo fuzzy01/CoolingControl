@@ -392,8 +392,9 @@ public partial class StatusServer : IHostedService, IDisposable
         .chart-title { font-size: 14px; font-weight: 600; color: #333; margin-bottom: 10px; }
         .info { padding: 15px; background: #f0f4ff; border-radius: 6px; border-left: 4px solid #667eea; margin-top: 20px; }
         .info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; }
-        .info-item-label { font-size: 12px; color: #666; }
-        .info-item-value { font-size: 13px; color: #333; font-weight: 600; margin-top: 4px; }
+        .info-item { display: block; }
+        .info-item-label { font-size: 12px; color: #666; display: block; }
+        .info-item-value { font-size: 13px; color: #333; font-weight: 600; margin-top: 4px; display: block; overflow-wrap: anywhere; }
         .alerts { background: #fff4f4; color: #9b1c1c; border: 1px solid #f3c1c1; border-radius: 6px; padding: 12px 14px; margin-bottom: 20px; font-weight: 600; white-space: pre-line; }
         .profile-bar { display: flex; flex-wrap: nowrap; gap: 8px; align-items: center; padding: 16px 30px 0; }
         .profile-buttons { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; min-width: 0; }
@@ -501,10 +502,10 @@ public partial class StatusServer : IHostedService, IDisposable
             const contentHtml = '<div id="alerts" class="alerts" style="display:none"></div>' +
                 '<div class="section"><h2>Current Values</h2><div class="metrics-grid" id="metrics-grid"></div></div>' +
                 '<div class="section"><h2>Trends (5 Minutes)</h2>' + chartsHtml + '</div>' +
-                '<div class="info"><div class="info-grid"><div class="info-item-label">Uptime</div><div class="info-item-value" id="uptime"></div>' +
-                '<div class="info-item-label">Last Update</div><div class="info-item-value" id="last-update"></div>' +
-                '<div class="info-item-label">Update Interval</div><div class="info-item-value" id="update-interval"></div>' +
-                '<div class="info-item-label">Script</div><div class="info-item-value" id="script-path"></div>' +
+                '<div class="info"><div class="info-grid"><div class="info-item"><div class="info-item-label">Uptime</div><div class="info-item-value" id="uptime"></div></div>' +
+                '<div class="info-item"><div class="info-item-label">Last Update</div><div class="info-item-value" id="last-update"></div></div>' +
+                '<div class="info-item"><div class="info-item-label">Update Interval</div><div class="info-item-value" id="update-interval"></div></div>' +
+                '<div class="info-item"><div class="info-item-label">Script</div><div class="info-item-value" id="script-path"></div></div>' +
                 '</div></div>';
 
             document.getElementById('content').innerHTML = contentHtml;
