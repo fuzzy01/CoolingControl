@@ -501,10 +501,10 @@ public partial class StatusServer : IHostedService, IDisposable
             const contentHtml = '<div id="alerts" class="alerts" style="display:none"></div>' +
                 '<div class="section"><h2>Current Values</h2><div class="metrics-grid" id="metrics-grid"></div></div>' +
                 '<div class="section"><h2>Trends (5 Minutes)</h2>' + chartsHtml + '</div>' +
-                '<div class="info"><div class="info-grid"><div class="info-item-label">Uptime</div><div class="info-item-value" id="uptime"></div>' +
-                '<div class="info-item-label">Last Update</div><div class="info-item-value" id="last-update"></div>' +
-                '<div class="info-item-label">Update Interval</div><div class="info-item-value" id="update-interval"></div>' +
-                '<div class="info-item-label">Script</div><div class="info-item-value" id="script-path"></div>' +
+                '<div class="info"><div class="info-grid"><div class="info-item"><div class="info-item-label">Uptime</div><div class="info-item-value" id="uptime"></div></div>' +
+                '<div class="info-item"><div class="info-item-label">Last Update</div><div class="info-item-value" id="last-update"></div></div>' +
+                '<div class="info-item"><div class="info-item-label">Update Interval</div><div class="info-item-value" id="update-interval"></div></div>' +
+                '<div class="info-item"><div class="info-item-label">Script</div><div class="info-item-value" id="script-path"></div></div>' +
                 '</div></div>';
 
             document.getElementById('content').innerHTML = contentHtml;
